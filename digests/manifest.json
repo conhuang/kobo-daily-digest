@@ -1,0 +1,127 @@
+{
+  "version": 1,
+  "generated_at": "2026-12-04T21:25:34Z",
+  "retention_days": 4,
+  "digests": [
+    {
+      "filename": "2026-12-04-TLDR.epub",
+      "source": "TLDR",
+      "date": "2026-12-04",
+      "title": "TLDR Tech Daily \u2014 2026-12-04",
+      "article_count": 15,
+      "size_bytes": 56095,
+      "sha256": "dfd9827ade17c7ab6fd1a06d17dfe0c05aeaa1d75cac18651976b28e0ca42941",
+      "url": "2026-12-04-TLDR.epub"
+    },
+    {
+      "filename": "2026-12-04-RUANYF.epub",
+      "source": "RUANYF",
+      "date": "2026-12-04",
+      "title": "\u79d1\u6280\u7231\u597d\u8005\u5468\u520a\uff08\u7b2c 422 \u671f\uff09\uff1aAnthropic \u5458\u5de5\u5982\u4f55\u770b\u5f85 AI",
+      "article_count": 8,
+      "size_bytes": 17981,
+      "sha256": "2854cc64f7a3737ff741c78d092ee9fcf13bad647c2b08a2cfac3f983b297ae9",
+      "url": "2026-12-04-RUANYF.epub"
+    },
+    {
+      "filename": "2026-12-04-HN.epub",
+      "source": "HN",
+      "date": "2026-12-04",
+      "title": "Hacker News Daily \u2014 2026-12-04",
+      "article_count": 15,
+      "size_bytes": 98342,
+      "sha256": "b20eab7497aa989666a9377a5c40a27d5da54eb0a82298b3dd8c4992c581459e",
+      "url": "2026-12-04-HN.epub"
+    },
+    {
+      "filename": "2026-12-04-BBC-ZH.epub",
+      "source": "BBC-ZH",
+      "date": "2026-12-04",
+      "title": "BBC \u4e2d\u6587 \u2014 2026-12-04",
+      "article_count": 10,
+      "size_bytes": 35870,
+      "sha256": "09f44c4606e60ab4a31a2c1c2eef508fe6ba26a6f292178403770a574015f045",
+      "url": "2026-12-04-BBC-ZH.epub"
+    },
+    {
+      "filename": "2026-12-03-TLDR.epub",
+      "source": "TLDR",
+      "date": "2026-12-03",
+      "title": "TLDR Tech Daily \u2014 2026-12-03",
+      "article_count": 16,
+      "size_bytes": 91456,
+      "sha256": "41293b733416df52f4e91b11a99fe2141210bbebb387e341295581ed5ceb8ed5",
+      "url": "2026-12-03-TLDR.epub"
+    },
+    {
+      "filename": "2026-12-03-HN.epub",
+      "source": "HN",
+      "date": "2026-12-03",
+      "title": "Hacker News Daily \u2014 2026-12-03",
+      "article_count": 15,
+      "size_bytes": 69842,
+      "sha256": "6172c786b7569ab624639ba1af21610c95c6bc36bbcd77abbabfa2784a36265e",
+      "url": "2026-12-03-HN.epub"
+    },
+    {
+      "filename": "2026-12-03-BBC-ZH.epub",
+      "source": "BBC-ZH",
+      "date": "2026-12-03",
+      "title": "BBC \u4e2d\u6587 \u2014 2026-12-03",
+      "article_count": 10,
+      "size_bytes": 38916,
+      "sha256": "bdc7c759fb2afc2f80311f6071f0edc63d11ffd706fae157762a47b07a45bbaa",
+      "url": "2026-12-03-BBC-ZH.epub"
+    },
+    {
+      "filename": "2026-12-02-TLDR.epub",
+      "source": "TLDR",
+      "date": "2026-12-02",
+      "title": "TLDR Tech Daily \u2014 2026-12-02",
+      "article_count": 16,
+      "size_bytes": 71452,
+      "sha256": "037898d390d0d2e73ecf07710f352eca341842ee978acf0bb88a144b6f741618",
+      "url": "2026-12-02-TLDR.epub"
+    },
+    {
+      "filename": "2026-12-02-HN.epub",
+      "source": "HN",
+      "date": "2026-12-02",
+      "title": "Hacker News Daily \u2014 2026-12-02",
+      "article_count": 15,
+      "size_bytes": 75959,
+      "sha256": "c0a3bdd0f6b16b459f2aff015ffae2691320828812865016776aa01da6b990fc",
+      "url": "2026-12-02-HN.epub"
+    },
+    {
+      "filename": "2026-12-02-BBC-ZH.epub",
+      "source": "BBC-ZH",
+      "date": "2026-12-02",
+      "title": "BBC \u4e2d\u6587 \u2014 2026-12-02",
+      "article_count": 10,
+      "size_bytes": 43325,
+      "sha256": "e0916cd6e65ff5fbedc6e8905753b3f89f7929ff40439e3e84999d40a5fe31f4",
+      "url": "2026-12-02-BBC-ZH.epub"
+    },
+    {
+      "filename": "2026-12-01-HN.epub",
+      "source": "HN",
+      "date": "2026-12-01",
+      "title": "Hacker News Daily \u2014 2026-12-01",
+      "article_count": 15,
+      "size_bytes": 71131,
+      "sha256": "c885ef29a192580721fa2e6351ef2685b8b02e8b35442000728fb112ca8233ab",
+      "url": "2026-12-01-HN.epub"
+    },
+    {
+      "filename": "2026-12-01-BBC-ZH.epub",
+      "source": "BBC-ZH",
+      "date": "2026-12-01",
+      "title": "BBC \u4e2d\u6587 \u2014 2026-12-01",
+      "article_count": 10,
+      "size_bytes": 46660,
+      "sha256": "4fcf0b25320b73e5c2dc097a939e2dc5ab3bda7af9e6a59314256d860e5a996b",
+      "url": "2026-12-01-BBC-ZH.epub"
+    }
+  ]
+}
