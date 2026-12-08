@@ -19,6 +19,7 @@ from .article_extractor import (
     fetch_html,
     sanitize_fragment_to_xhtml,
 )
+from .hsk import rate_hsk_difficulty
 from .models import Article, Digest
 
 logger = logging.getLogger(__name__)
@@ -138,6 +139,7 @@ def _fetch_bbc_article(entry: Tuple[str, str, Optional[date]]) -> Optional[Artic
         domain="bbc.com",
         word_count=latin_words,
         cjk_char_count=cjk_chars,
+        hsk=rate_hsk_difficulty(body_xhtml),
     )
 
 

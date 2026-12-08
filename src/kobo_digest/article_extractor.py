@@ -302,6 +302,27 @@ RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 INVALID_XML_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 BARE_TCO_RE = re.compile(r"^https?://t\.co/[A-Za-z0-9]+/?$")
 RSS_CONTENT_ENCODED_TAG = "{http://purl.org/rss/1.0/modules/content/}encoded"
+META_CHARSET_RE = re.compile(
+    rb"""<meta[^>]+charset=["']?\s*([A-Za-z0-9._-]+)""",
+    re.IGNORECASE,
+)
+
+
+def _detect_html_encoding(raw: bytes, content_type: str, resp_encoding: Optional[str]) -> str:
+    """Resolve the true HTML character encoding without falling prey to requests' ISO-8859-1 default."""
+    if "charset=" in content_type and resp_encoding:
+        return resp_encoding
+    head = raw[:4096]
+    match = META_CHARSET_RE.search(head)
+    if match:
+        candidate = match.group(1).decode("ascii", errors="ignore").strip()
+        if candidate:
+            return candidate
+    try:
+        raw.decode("utf-8")
+        return "utf-8"
+    except UnicodeDecodeError:
+        return resp_encoding or "utf-8"
 
 
 @dataclass
@@ -391,7 +412,7 @@ def fetch_html_detailed(
                     chunks.append(chunk)
 
                 raw = b"".join(chunks)
-                encoding = resp.encoding or resp.apparent_encoding or "utf-8"
+                encoding = _detect_html_encoding(raw, content_type, resp.encoding)
                 decoded = raw.decode(encoding, errors="replace")
                 return FetchResult(html=decoded, status_code=resp.status_code)
         except requests.Timeout as exc:

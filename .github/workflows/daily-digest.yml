@@ -2,8 +2,10 @@ name: Build & Publish Daily Kobo Digests
 
 on:
   schedule:
-    # Runs daily at 13:00 UTC (5:00 AM PST / 6:00 AM PDT)
-    - cron: "0 13 * * *"
+    # Off-peak morning run: 13:23 UTC (5:23 AM PST / 6:23 AM PDT)
+    - cron: "23 13 * * *"
+    # Midday catch-up run (e.g. if TLDR publishes late): 19:23 UTC (11:23 AM PST / 12:23 PM PDT)
+    - cron: "23 19 * * *"
   workflow_dispatch:
     inputs:
       max_articles:
@@ -25,6 +27,8 @@ concurrency:
 jobs:
   build-and-publish:
     runs-on: ubuntu-latest
+    env:
+      TZ: America/Los_Angeles
     steps:
       - name: Checkout main branch
         uses: actions/checkout@v4
@@ -50,7 +54,7 @@ jobs:
           fi
           mkdir -p dist/digests
 
-      - name: Build today's digests (HN, TLDR Tech, BBC 中文, 阮一峰周刊) and purge expired digests
+      - name: Build today's digests (HN, TLDR Tech, BBC 中文, 阮一峰周刊, 央视网精选) and purge expired digests
         env:
           MAX_ARTICLES: ${{ github.event.inputs.max_articles || '15' }}
           RETENTION_DAYS: ${{ github.event.inputs.retention_days || '4' }}
@@ -60,6 +64,7 @@ jobs:
             --source tldr \
             --source bbc-zh \
             --source ruanyf \
+            --source cctv \
             --out dist/digests \
             --max-articles "$MAX_ARTICLES" \
             --retention-days "$RETENTION_DAYS"
@@ -73,5 +78,5 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
-          git commit -m "Update daily Kobo digests ($(date -u +%Y-%m-%d))"
+          git commit -m "Update daily Kobo digests ($(date +%Y-%m-%d))"
           git push --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" gh-pages

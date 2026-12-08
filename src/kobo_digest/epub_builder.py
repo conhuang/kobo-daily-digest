@@ -9,6 +9,7 @@ from typing import Dict, List, Optional
 import uuid
 import zipfile
 
+from .hsk import format_hsk_range
 from .models import Article, Digest
 
 logger = logging.getLogger(__name__)
@@ -47,6 +48,33 @@ h1.article-title {
 .meta a {
   color: #333;
   text-decoration: underline;
+}
+.hsk-badge {
+  display: inline-block;
+  border: 1px solid #444;
+  padding: 0.04em 0.38em;
+  font-weight: bold;
+  font-size: 0.92em;
+  color: #111;
+}
+.hsk-box {
+  border: 1px solid #999;
+  border-left: 3px solid #333;
+  background-color: #f6f6f6;
+  padding: 0.55em 0.8em;
+  margin: 0 0 1.05em 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Noto Sans CJK SC", "PingFang SC", sans-serif;
+  font-size: 0.82em;
+  line-height: 1.5;
+  color: #222;
+}
+.hsk-box-title {
+  font-weight: bold;
+  margin-bottom: 0.2em;
+}
+.hsk-box-detail {
+  margin: 0.12em 0 0 0;
+  color: #444;
 }
 .summary-box {
   border-left: 3px solid #444;
@@ -209,8 +237,42 @@ def _make_qr_png(url: str) -> Optional[bytes]:
         return None
 
 
+def _chapter_toc_label(idx: int, article: Article, is_zh: bool = False) -> str:
+    tags: List[str] = []
+    if article.is_fallback:
+        tags.append("[摘要]" if is_zh else "[Summary]")
+    if article.hsk is not None:
+        tags.append(f"[{article.hsk.label}]")
+    if tags:
+        return f"{idx}. {' '.join(tags)} {article.title}"
+    return f"{idx}. {article.title}"
+
+
+def _render_hsk_breakdown_box(article: Article) -> str:
+    hsk = article.hsk
+    if hsk is None:
+        return ""
+    lines = [
+        '  <div class="hsk-box">',
+        f'    <div class="hsk-box-title">HSK 3.0 难度：{_esc(hsk.label)}（{_esc(hsk.band_label)}）</div>',
+        (
+            '    <div class="hsk-box-detail">'
+            f"词汇分布：HSK 1–3 {hsk.pct_1_3}% · HSK 4–6 {hsk.pct_4_6}% · "
+            f"HSK 7–9 {hsk.pct_7_9}% · 超纲 {hsk.pct_oov}%（前六级汉字覆盖 {hsk.char_coverage_6}%）"
+            "</div>"
+        ),
+    ]
+    if hsk.sample_hard_words:
+        words_str = "、".join(_esc(w) for w in hsk.sample_hard_words)
+        lines.append(f'    <div class="hsk-box-detail">进阶词示例：{words_str}</div>')
+    lines.append("  </div>\n")
+    return "\n".join(lines)
+
+
 def _article_meta_line(article: Article, is_zh: bool) -> str:
     bits: List[str] = []
+    if article.hsk is not None:
+        bits.append(f'<span class="hsk-badge">{_esc(article.hsk.label)}</span>')
     if article.section:
         bits.append(_esc(article.section))
     if article.domain:
@@ -257,9 +319,15 @@ def _render_overview_xhtml(digest: Digest) -> str:
     if fallback_entries:
         total_mins = sum(a.read_minutes for _, a in full_entries)
         if is_zh:
-            summary_meta = (
-                f"共 {len(full_entries)} 篇全文 · {len(fallback_entries)} 篇仅摘要 · 约 {total_mins} 分钟"
-            )
+            summary_bits = [
+                f"共 {len(full_entries)} 篇全文",
+                f"{len(fallback_entries)} 篇仅摘要",
+                f"约 {total_mins} 分钟",
+            ]
+            hsk_range = format_hsk_range(digest.articles)
+            if hsk_range:
+                summary_bits.append(_esc(hsk_range))
+            summary_meta = " · ".join(summary_bits)
         else:
             summary_meta = (
                 f"{len(full_entries)} full articles · {len(fallback_entries)} summary-only"
@@ -283,11 +351,14 @@ def _render_overview_xhtml(digest: Digest) -> str:
         toc_body = "\n".join(sections_html)
     else:
         total_mins = sum(a.read_minutes for a in digest.articles)
-        summary_meta = (
-            f"共 {len(digest.articles)} 篇 · 约 {total_mins} 分钟"
-            if is_zh
-            else f"{len(digest.articles)} articles · ~{total_mins} min total"
-        )
+        if is_zh:
+            summary_bits = [f"共 {len(digest.articles)} 篇", f"约 {total_mins} 分钟"]
+            hsk_range = format_hsk_range(digest.articles)
+            if hsk_range:
+                summary_bits.append(_esc(hsk_range))
+            summary_meta = " · ".join(summary_bits)
+        else:
+            summary_meta = f"{len(digest.articles)} articles · ~{total_mins} min total"
         toc_body = (
             '  <ul class="toc-list">\n'
             f"{_render_toc_list_items(indexed, is_zh)}\n"
@@ -336,6 +407,7 @@ def _render_article_xhtml(
         links.append('<a href="overview.xhtml">Back to contents</a>')
     footer_links = " · ".join(links)
 
+    hsk_block = _render_hsk_breakdown_box(article)
     summary_block = ""
     if article.summary:
         summary_label = "摘要" if is_zh else "TLDR Summary"
@@ -377,20 +449,13 @@ def _render_article_xhtml(
 <body{body_class}>
   <h1 class="article-title">{_esc(article.title)}</h1>
   <div class="meta">{pos_label} · {meta}</div>
-{summary_block}  <div class="article-body">
+{hsk_block}{summary_block}  <div class="article-body">
 {article.body_xhtml}
   </div>
 {qr_block}  <div class="article-footer">{footer_links}</div>
 </body>
 </html>
 """
-
-
-def _toc_label(idx: int, article: Article, is_zh: bool) -> str:
-    if article.is_fallback:
-        tag = "[摘要] " if is_zh else "[Summary] "
-        return f"{idx}. {tag}{_esc(article.title)}"
-    return f"{idx}. {_esc(article.title)}"
 
 
 def _render_nav_xhtml(digest: Digest) -> str:
@@ -402,7 +467,7 @@ def _render_nav_xhtml(digest: Digest) -> str:
     nav_items = [f'<li><a href="overview.xhtml">{front_label}</a></li>']
     for idx, article in enumerate(digest.articles, start=1):
         nav_items.append(
-            f'<li><a href="article_{idx:02d}.xhtml">{_toc_label(idx, article, is_zh)}</a></li>'
+            f'<li><a href="article_{idx:02d}.xhtml">{_esc(_chapter_toc_label(idx, article, is_zh))}</a></li>'
         )
     items_markup = "\n      ".join(nav_items)
     return f"""\
@@ -438,7 +503,7 @@ def _render_toc_ncx(book_id: str, digest: Digest) -> str:
         order = idx + 1
         nav_points.append(
             f"""    <navPoint id="navpoint-{order}" playOrder="{order}">
-      <navLabel><text>{_toc_label(idx, article, is_zh)}</text></navLabel>
+      <navLabel><text>{_esc(_chapter_toc_label(idx, article, is_zh))}</text></navLabel>
       <content src="article_{idx:02d}.xhtml"/>
     </navPoint>"""
         )

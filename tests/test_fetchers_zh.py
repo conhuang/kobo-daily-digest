@@ -13,6 +13,7 @@ from kobo_digest.fetcher_bbc_zh import (
     strip_bbc_article_boilerplate,
 )
 from kobo_digest.fetcher_ruanyf import (
+    fetch_ruanyf_digest,
     parse_ruanyf_atom_weekly_entries,
     split_weekly_html_into_chapters,
 )
@@ -96,6 +97,33 @@ def test_parse_and_split_ruanyf_weekly():
     chapters = split_weekly_html_into_chapters(content_html, url, title)
     assert [c.title for c in chapters] == ["AI 的疯狂造富", "科技动态"]
     assert chapters[0].cjk_char_count >= 50
+
+
+def test_fetch_ruanyf_digest_uses_eight_day_window(monkeypatch):
+    class _FakeResponse:
+        content = SAMPLE_RUANYF_ATOM.encode("utf-8")
+
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setattr(
+        "kobo_digest.fetcher_ruanyf.requests.Session.get",
+        lambda self, *args, **kwargs: _FakeResponse(),
+    )
+
+    # Published 2026-11-27: 6 days later (Dec 3) and 7 days later (Dec 4) stay active
+    # even when base retention_days=4, because RUANYF uses an 8-day minimum window.
+    digest_day6 = fetch_ruanyf_digest(digest_date=date(2026, 12, 3), retention_days=4)
+    assert digest_day6 is not None
+    assert digest_day6.source_code == "RUANYF"
+    assert digest_day6.digest_date == date(2026, 11, 27)
+
+    digest_day7 = fetch_ruanyf_digest(digest_date=date(2026, 12, 4), retention_days=4)
+    assert digest_day7 is not None
+    assert digest_day7.digest_date == date(2026, 11, 27)
+
+    # 8 days later (Dec 5): cutoff == 2026-11-27, so the issue is outside the active window.
+    assert fetch_ruanyf_digest(digest_date=date(2026, 12, 5), retention_days=4) is None
 
 
 def test_cjk_read_minutes_and_zh_epub_output(tmp_path: Path):
