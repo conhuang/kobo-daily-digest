@@ -11,6 +11,8 @@ dependencies = [
     "requests>=2.31.0",
     "trafilatura>=1.8.0",
     "lxml>=4.9.0",
+    "pypdf>=4.0.0",
+    "segno>=1.6.0",
 ]
 
 [project.optional-dependencies]

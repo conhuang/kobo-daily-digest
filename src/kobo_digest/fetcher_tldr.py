@@ -7,17 +7,25 @@ import html
 import logging
 import re
 from typing import List, Optional, Tuple
+from urllib.parse import urlparse
 from xml.etree import ElementTree as ET
 
 from lxml import html as lxml_html
 import requests
 
 from .article_extractor import (
-    USER_AGENT,
+    DEFAULT_HEADERS,
     clean_url,
     extract_article_xhtml,
     extract_domain,
-    fetch_html,
+    fetch_guardian_api_xhtml,
+    fetch_html_detailed,
+    fetch_pdf_xhtml,
+    fetch_substack_rss_xhtml,
+    fetch_x_oembed_xhtml,
+    is_pdf_url,
+    is_video_url,
+    is_x_status_url,
     should_skip_url,
 )
 from .models import Article, Digest
@@ -29,7 +37,12 @@ TLDR_TECH_ISSUE_URL = "https://tldr.tech/tech/{issue_date}"
 ISSUE_URL_DATE_RE = re.compile(r"/tech/(\d{4}-\d{2}-\d{2})(?:/)?$")
 READ_TIME_SUFFIX_RE = re.compile(r"\s*\(\d+\s+minute\s+read\)\s*$", re.IGNORECASE)
 SPONSOR_MARKER_RE = re.compile(r"\(\s*(?:sponsor(?:ed)?|\d+\s+minute\s+form)\s*\)", re.IGNORECASE)
-PROMO_URL_SUBSTRINGS = ("advertise.tldr.tech", "typeform.com", "jobs.ashbyhq.com/tldr")
+PROMO_URL_SUBSTRINGS = (
+    "advertise.tldr.tech",
+    "typeform.com",
+    "jobs.ashbyhq.com/tldr",
+    "tldr.tech/community/intro",
+)
 
 
 @dataclass
@@ -121,6 +134,26 @@ def parse_tldr_issue_html(issue_html: str) -> List[TldrItem]:
     return items
 
 
+def _human_fallback_reason(reason_code: Optional[str], domain: str, got_html: bool) -> str:
+    if reason_code == "bot_protection":
+        return f"Blocked by publisher bot protection ({domain})"
+    if reason_code == "paywall_or_auth":
+        return f"Requires login or subscription ({domain})"
+    if reason_code == "rate_limited":
+        return f"Temporarily rate-limited ({domain})"
+    if reason_code == "not_found":
+        return f"Article page not found ({domain})"
+    if reason_code == "timeout":
+        return f"Timed out fetching from {domain}"
+    if reason_code == "too_large":
+        return f"Page exceeded size limit ({domain})"
+    if reason_code == "non_html":
+        return f"Non-article content on {domain}"
+    if got_html:
+        return f"Article requires JavaScript or has a paywall ({domain})"
+    return f"Could not fetch full article from {domain}"
+
+
 def _enrich_tldr_item(item: TldrItem) -> Article:
     """Fetch the full linked article for a TLDR item, falling back cleanly to the TLDR summary."""
     domain = extract_domain(item.url)
@@ -128,21 +161,75 @@ def _enrich_tldr_item(item: TldrItem) -> Article:
 
     body_xhtml = ""
     word_count = summary_words
+    fallback_reason: Optional[str] = None
+    log_detail = ""
+    session = requests.Session()
 
-    if not should_skip_url(item.url):
-        session = requests.Session()
-        raw_html = fetch_html(session, item.url)
-        if raw_html:
-            extracted_xhtml, extracted_words = extract_article_xhtml(raw_html, item.url)
+    if is_pdf_url(item.url):
+        extracted_xhtml, extracted_words, pdf_err = fetch_pdf_xhtml(session, item.url)
+        if extracted_xhtml:
+            body_xhtml = extracted_xhtml
+            word_count = summary_words + extracted_words
+        else:
+            fallback_reason = f"Could not extract text from PDF ({domain})"
+            log_detail = pdf_err or "pdf_extract_failed"
+    elif is_x_status_url(item.url):
+        extracted_xhtml, extracted_words, x_err = fetch_x_oembed_xhtml(session, item.url)
+        if extracted_xhtml:
+            body_xhtml = extracted_xhtml
+            word_count = summary_words + extracted_words
+        elif x_err == "x_article":
+            fallback_reason = "X Article must be viewed in a browser on x.com"
+            log_detail = "x_article (oEmbed has bare t.co link)"
+        else:
+            fallback_reason = "X post could not be fetched without a browser"
+            log_detail = f"x_oembed ({x_err})"
+    elif should_skip_url(item.url):
+        if is_video_url(item.url):
+            fallback_reason = f"Video link on {domain}"
+            log_detail = "skipped_video"
+        else:
+            fallback_reason = f"Unsupported link format ({domain})"
+            log_detail = "skipped_url"
+    else:
+        fetch_res = fetch_html_detailed(session, item.url)
+        if fetch_res.html:
+            extracted_xhtml, extracted_words = extract_article_xhtml(fetch_res.html, item.url)
             if extracted_xhtml:
                 body_xhtml = extracted_xhtml
                 word_count = summary_words + extracted_words
 
-    if not body_xhtml:
-        # Keep the story with a clean note when the linked site is paywalled or unreachable.
+        # First-party RSS/API fallbacks when direct HTML fetch fails or yields no readable text.
+        if not body_xhtml:
+            path = urlparse(item.url).path
+            if domain.endswith("substack.com") or path.startswith("/p/"):
+                rss_xhtml, rss_words = fetch_substack_rss_xhtml(session, item.url)
+                if rss_xhtml:
+                    body_xhtml = rss_xhtml
+                    word_count = summary_words + rss_words
+                    logger.info("Recovered via Substack RSS [%s]: %s", domain, item.title)
+
+        if not body_xhtml and domain == "theguardian.com":
+            g_xhtml, g_words = fetch_guardian_api_xhtml(session, item.url)
+            if g_xhtml:
+                body_xhtml = g_xhtml
+                word_count = summary_words + g_words
+                logger.info("Recovered via Guardian API: %s", item.title)
+
+        if not body_xhtml:
+            fallback_reason = _human_fallback_reason(
+                fetch_res.failure_reason,
+                domain,
+                got_html=bool(fetch_res.html),
+            )
+            log_detail = fetch_res.detail or ("empty_extraction" if fetch_res.html else "fetch_failed")
+
+    is_fallback = not bool(body_xhtml)
+    if is_fallback:
+        reason_text = fallback_reason or f"Could not fetch full article from {domain}"
+        logger.info("TLDR summary-only [%s] (%s): %s", domain, log_detail, item.title)
         body_xhtml = (
-            '<p class="fallback-note"><em>Full article could not be fetched '
-            "(the source may be paywalled or require JavaScript). "
+            f'<p class="fallback-note"><em>{html.escape(reason_text)}. '
             "TLDR summary shown above.</em></p>"
         )
 
@@ -155,6 +242,8 @@ def _enrich_tldr_item(item: TldrItem) -> Article:
         domain=domain,
         word_count=word_count,
         summary=item.summary or None,
+        is_fallback=is_fallback,
+        fallback_reason=fallback_reason if is_fallback else None,
     )
 
 
@@ -169,7 +258,7 @@ def _resolve_issue_for_date(
         return target_date, TLDR_TECH_ISSUE_URL.format(issue_date=target_date.isoformat())
 
     try:
-        resp = session.get(TLDR_TECH_RSS_URL, timeout=15, headers={"User-Agent": USER_AGENT})
+        resp = session.get(TLDR_TECH_RSS_URL, timeout=15, headers=DEFAULT_HEADERS)
         resp.raise_for_status()
         issues = parse_rss_issue_links(resp.text)
     except Exception as exc:
@@ -206,7 +295,7 @@ def fetch_tldr_digest(
 
     issue_date, issue_url = resolved
     logger.info("Fetching TLDR Tech issue for %s: %s", issue_date, issue_url)
-    resp = session.get(issue_url, timeout=15, headers={"User-Agent": USER_AGENT})
+    resp = session.get(issue_url, timeout=15, headers=DEFAULT_HEADERS)
     if resp.status_code == 404:
         logger.info("TLDR Tech issue %s returned 404 (likely weekend/holiday).", issue_url)
         return None
@@ -219,9 +308,19 @@ def fetch_tldr_digest(
 
     logger.info("Parsed %d TLDR Tech items; fetching full linked articles...", len(tldr_items))
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        articles = list(pool.map(_enrich_tldr_item, tldr_items))
+        enriched = list(pool.map(_enrich_tldr_item, tldr_items))
 
-    logger.info("Built TLDR Tech digest for %s with %d articles.", issue_date, len(articles))
+    # Place full articles first and group summary-only fallbacks at the end for uninterrupted reading.
+    full_articles = [a for a in enriched if not a.is_fallback]
+    fallback_articles = [a for a in enriched if a.is_fallback]
+    articles = full_articles + fallback_articles
+
+    logger.info(
+        "Built TLDR Tech digest for %s: %d full article(s), %d summary-only fallback(s).",
+        issue_date,
+        len(full_articles),
+        len(fallback_articles),
+    )
     return Digest(
         source_code="TLDR",
         source_title="TLDR Tech",
