@@ -2,13 +2,17 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import html
+import io
+import logging
 from pathlib import Path
-from typing import List
+from typing import Dict, List, Optional
 import uuid
 import zipfile
 
 from .hsk import format_hsk_range
 from .models import Article, Digest
+
+logger = logging.getLogger(__name__)
 
 EINK_CSS = """\
 body {
@@ -91,6 +95,32 @@ h1.article-title {
   color: #555;
   font-size: 0.9em;
 }
+.qr-box {
+  border: 1px solid #bbb;
+  background-color: #ffffff;
+  padding: 0.8em;
+  margin: 1em 0;
+  text-align: center;
+  page-break-inside: avoid;
+}
+.qr-image {
+  width: 180px;
+  height: auto;
+  display: block;
+  margin: 0.3em auto 0.5em auto;
+}
+.qr-caption {
+  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Noto Sans CJK SC", "PingFang SC", sans-serif;
+  font-size: 0.82em;
+  color: #333;
+  margin: 0.2em 0 0 0;
+}
+.qr-domain {
+  font-family: "Courier New", Courier, monospace;
+  font-size: 0.78em;
+  color: #555;
+  margin: 0.25em 0 0 0;
+}
 p {
   margin-top: 0;
   margin-bottom: 0.85em;
@@ -133,6 +163,17 @@ th, td {
   padding: 0.35em 0.5em;
   text-align: left;
 }
+.toc-section-heading {
+  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Noto Sans CJK SC", "PingFang SC", sans-serif;
+  font-size: 0.95em;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #444;
+  border-bottom: 1px solid #bbb;
+  padding-bottom: 0.25em;
+  margin-top: 1.4em;
+  margin-bottom: 0.7em;
+}
 .toc-list {
   list-style: none;
   margin-left: 0;
@@ -172,9 +213,38 @@ def _is_zh(digest: Digest) -> bool:
     return digest.language.lower().startswith("zh")
 
 
-def _chapter_toc_label(idx: int, article: Article) -> str:
+def _is_gifted_url(url: str) -> bool:
+    lower = url.lower()
+    return any(tok in lower for tok in ("accesstoken=", "st=", "unlocked_article_code="))
+
+
+def _make_qr_png(url: str) -> Optional[bytes]:
+    """Generate a compact 1-bit monochrome PNG QR code suitable for e-ink displays."""
+    if not url or not url.startswith(("http://", "https://")):
+        return None
+    try:
+        import segno
+    except ImportError:
+        logger.debug("segno not installed; skipping QR code generation.")
+        return None
+    try:
+        qr = segno.make(url, error="l")
+        buf = io.BytesIO()
+        qr.save(buf, kind="png", scale=4, border=2)
+        return buf.getvalue()
+    except Exception as exc:
+        logger.debug("Failed generating QR code for %s: %s", url, exc)
+        return None
+
+
+def _chapter_toc_label(idx: int, article: Article, is_zh: bool = False) -> str:
+    tags: List[str] = []
+    if article.is_fallback:
+        tags.append("[摘要]" if is_zh else "[Summary]")
     if article.hsk is not None:
-        return f"{idx}. [{article.hsk.label}] {article.title}"
+        tags.append(f"[{article.hsk.label}]")
+    if tags:
+        return f"{idx}. {' '.join(tags)} {article.title}"
     return f"{idx}. {article.title}"
 
 
@@ -213,7 +283,9 @@ def _article_meta_line(article: Article, is_zh: bool) -> str:
         bits.append(f"{article.comment_count} comments")
     if article.author:
         bits.append(_esc(article.author) if is_zh else f"by {_esc(article.author)}")
-    if is_zh:
+    if article.is_fallback:
+        bits.append("仅摘要" if is_zh else "Summary only")
+    elif is_zh:
         if article.cjk_char_count > 0:
             bits.append(f"约 {article.cjk_char_count} 字")
         bits.append(f"约 {article.read_minutes} 分钟")
@@ -222,13 +294,9 @@ def _article_meta_line(article: Article, is_zh: bool) -> str:
     return " · ".join(bits)
 
 
-def _render_overview_xhtml(digest: Digest) -> str:
-    is_zh = _is_zh(digest)
-    lang = _esc(digest.language)
-    body_class = ' class="lang-zh"' if is_zh else ""
-
+def _render_toc_list_items(entries: List[tuple[int, Article]], is_zh: bool) -> str:
     items_html: List[str] = []
-    for idx, article in enumerate(digest.articles, start=1):
+    for idx, article in entries:
         href = f"article_{idx:02d}.xhtml"
         items_html.append(
             f'<li class="toc-item">'
@@ -236,16 +304,67 @@ def _render_overview_xhtml(digest: Digest) -> str:
             f'<div class="toc-sub">{_article_meta_line(article, is_zh)}</div>'
             f"</li>"
         )
-    list_markup = "\n".join(items_html)
-    total_mins = sum(a.read_minutes for a in digest.articles)
-    if is_zh:
-        summary_bits = [f"共 {len(digest.articles)} 篇", f"约 {total_mins} 分钟"]
-        hsk_range = format_hsk_range(digest.articles)
-        if hsk_range:
-            summary_bits.append(_esc(hsk_range))
-        summary_meta = " · ".join(summary_bits)
+    return "\n".join(items_html)
+
+
+def _render_overview_xhtml(digest: Digest) -> str:
+    is_zh = _is_zh(digest)
+    lang = _esc(digest.language)
+    body_class = ' class="lang-zh"' if is_zh else ""
+
+    indexed = list(enumerate(digest.articles, start=1))
+    full_entries = [(idx, a) for idx, a in indexed if not a.is_fallback]
+    fallback_entries = [(idx, a) for idx, a in indexed if a.is_fallback]
+
+    if fallback_entries:
+        total_mins = sum(a.read_minutes for _, a in full_entries)
+        if is_zh:
+            summary_bits = [
+                f"共 {len(full_entries)} 篇全文",
+                f"{len(fallback_entries)} 篇仅摘要",
+                f"约 {total_mins} 分钟",
+            ]
+            hsk_range = format_hsk_range(digest.articles)
+            if hsk_range:
+                summary_bits.append(_esc(hsk_range))
+            summary_meta = " · ".join(summary_bits)
+        else:
+            summary_meta = (
+                f"{len(full_entries)} full articles · {len(fallback_entries)} summary-only"
+                f" · ~{total_mins} min total"
+            )
+
+        sections_html: List[str] = []
+        if full_entries:
+            sections_html.append(
+                '  <ul class="toc-list">\n'
+                f"{_render_toc_list_items(full_entries, is_zh)}\n"
+                "  </ul>"
+            )
+        fb_heading = "仅摘要链接（扫码阅读全文）" if is_zh else "Summary-Only Links (Scan QR to Read)"
+        sections_html.append(f'  <h2 class="toc-section-heading">{fb_heading}</h2>')
+        sections_html.append(
+            '  <ul class="toc-list">\n'
+            f"{_render_toc_list_items(fallback_entries, is_zh)}\n"
+            "  </ul>"
+        )
+        toc_body = "\n".join(sections_html)
     else:
-        summary_meta = f"{len(digest.articles)} articles · ~{total_mins} min total"
+        total_mins = sum(a.read_minutes for a in digest.articles)
+        if is_zh:
+            summary_bits = [f"共 {len(digest.articles)} 篇", f"约 {total_mins} 分钟"]
+            hsk_range = format_hsk_range(digest.articles)
+            if hsk_range:
+                summary_bits.append(_esc(hsk_range))
+            summary_meta = " · ".join(summary_bits)
+        else:
+            summary_meta = f"{len(digest.articles)} articles · ~{total_mins} min total"
+        toc_body = (
+            '  <ul class="toc-list">\n'
+            f"{_render_toc_list_items(indexed, is_zh)}\n"
+            "  </ul>"
+        )
+
     return f"""\
 <?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
@@ -258,15 +377,19 @@ def _render_overview_xhtml(digest: Digest) -> str:
 <body{body_class}>
   <h1 class="article-title">{_esc(digest.title)}</h1>
   <div class="meta">{summary_meta}</div>
-  <ul class="toc-list">
-{list_markup}
-  </ul>
+{toc_body}
 </body>
 </html>
 """
 
 
-def _render_article_xhtml(idx: int, total: int, article: Article, digest: Digest) -> str:
+def _render_article_xhtml(
+    idx: int,
+    total: int,
+    article: Article,
+    digest: Digest,
+    qr_href: Optional[str] = None,
+) -> str:
     is_zh = _is_zh(digest)
     lang = _esc(digest.language)
     body_class = ' class="lang-zh"' if is_zh else ""
@@ -295,6 +418,25 @@ def _render_article_xhtml(idx: int, total: int, article: Article, digest: Digest
             "  </div>\n"
         )
 
+    qr_block = ""
+    if article.is_fallback and qr_href:
+        if is_zh:
+            caption = "使用手机扫描二维码阅读原文"
+        elif _is_gifted_url(article.url):
+            caption = "Scan with your phone to open the gifted article link"
+        else:
+            caption = "Scan with your phone to read the full article"
+        domain_line = (
+            f'    <p class="qr-domain">{_esc(article.domain)}</p>\n' if article.domain else ""
+        )
+        qr_block = (
+            '  <div class="qr-box">\n'
+            f'    <img class="qr-image" src="{_esc(qr_href)}" alt="QR code for original article"/>\n'
+            f'    <p class="qr-caption">{caption}</p>\n'
+            f"{domain_line}"
+            "  </div>\n"
+        )
+
     return f"""\
 <?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
@@ -310,7 +452,7 @@ def _render_article_xhtml(idx: int, total: int, article: Article, digest: Digest
 {hsk_block}{summary_block}  <div class="article-body">
 {article.body_xhtml}
   </div>
-  <div class="article-footer">{footer_links}</div>
+{qr_block}  <div class="article-footer">{footer_links}</div>
 </body>
 </html>
 """
@@ -325,7 +467,7 @@ def _render_nav_xhtml(digest: Digest) -> str:
     nav_items = [f'<li><a href="overview.xhtml">{front_label}</a></li>']
     for idx, article in enumerate(digest.articles, start=1):
         nav_items.append(
-            f'<li><a href="article_{idx:02d}.xhtml">{_esc(_chapter_toc_label(idx, article))}</a></li>'
+            f'<li><a href="article_{idx:02d}.xhtml">{_esc(_chapter_toc_label(idx, article, is_zh))}</a></li>'
         )
     items_markup = "\n      ".join(nav_items)
     return f"""\
@@ -349,7 +491,8 @@ def _render_nav_xhtml(digest: Digest) -> str:
 
 
 def _render_toc_ncx(book_id: str, digest: Digest) -> str:
-    front_label = "目录" if _is_zh(digest) else "Front Page Contents"
+    is_zh = _is_zh(digest)
+    front_label = "目录" if is_zh else "Front Page Contents"
     nav_points: List[str] = [
         f"""    <navPoint id="navpoint-1" playOrder="1">
       <navLabel><text>{front_label}</text></navLabel>
@@ -360,7 +503,7 @@ def _render_toc_ncx(book_id: str, digest: Digest) -> str:
         order = idx + 1
         nav_points.append(
             f"""    <navPoint id="navpoint-{order}" playOrder="{order}">
-      <navLabel><text>{_esc(_chapter_toc_label(idx, article))}</text></navLabel>
+      <navLabel><text>{_esc(_chapter_toc_label(idx, article, is_zh))}</text></navLabel>
       <content src="article_{idx:02d}.xhtml"/>
     </navPoint>"""
         )
@@ -382,7 +525,11 @@ def _render_toc_ncx(book_id: str, digest: Digest) -> str:
 """
 
 
-def _render_content_opf(book_id: str, digest: Digest) -> str:
+def _render_content_opf(
+    book_id: str,
+    digest: Digest,
+    qr_indices: Optional[List[int]] = None,
+) -> str:
     modified = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     creator = digest.source_title if _is_zh(digest) else f"{digest.source_title} Digest"
     manifest_items = [
@@ -397,6 +544,10 @@ def _render_content_opf(book_id: str, digest: Digest) -> str:
             f'    <item id="art_{idx:02d}" href="article_{idx:02d}.xhtml" media-type="application/xhtml+xml"/>'
         )
         spine_items.append(f'    <itemref idref="art_{idx:02d}"/>')
+    for idx in qr_indices or []:
+        manifest_items.append(
+            f'    <item id="qr_{idx:02d}" href="images/qr_{idx:02d}.png" media-type="image/png"/>'
+        )
 
     manifest_xml = "\n".join(manifest_items)
     spine_xml = "\n".join(spine_items)
@@ -440,19 +591,35 @@ def build_epub(digest: Digest, output_path: Path) -> Path:
     tmp_path = output_path.with_suffix(".epub.tmp")
     book_id = f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, f'kobo-digest:{digest.filename}')}"
 
+    # Pre-generate QR code PNGs for fallback (summary-only) articles.
+    qr_images: Dict[int, bytes] = {}
+    for idx, article in enumerate(digest.articles, start=1):
+        if article.is_fallback:
+            png = _make_qr_png(article.url)
+            if png:
+                qr_images[idx] = png
+
     with zipfile.ZipFile(tmp_path, "w") as zf:
         # EPUB spec requires `mimetype` first and uncompressed (ZIP_STORED).
         zf.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
         zf.writestr("META-INF/container.xml", CONTAINER_XML, compress_type=zipfile.ZIP_DEFLATED)
         zf.writestr("OEBPS/style.css", EINK_CSS, compress_type=zipfile.ZIP_DEFLATED)
-        zf.writestr("OEBPS/content.opf", _render_content_opf(book_id, digest), compress_type=zipfile.ZIP_DEFLATED)
+        zf.writestr(
+            "OEBPS/content.opf",
+            _render_content_opf(book_id, digest, sorted(qr_images.keys())),
+            compress_type=zipfile.ZIP_DEFLATED,
+        )
         zf.writestr("OEBPS/toc.ncx", _render_toc_ncx(book_id, digest), compress_type=zipfile.ZIP_DEFLATED)
         zf.writestr("OEBPS/nav.xhtml", _render_nav_xhtml(digest), compress_type=zipfile.ZIP_DEFLATED)
         zf.writestr("OEBPS/overview.xhtml", _render_overview_xhtml(digest), compress_type=zipfile.ZIP_DEFLATED)
 
+        for idx, png_bytes in sorted(qr_images.items()):
+            zf.writestr(f"OEBPS/images/qr_{idx:02d}.png", png_bytes, compress_type=zipfile.ZIP_DEFLATED)
+
         total = len(digest.articles)
         for idx, article in enumerate(digest.articles, start=1):
-            chapter_xhtml = _render_article_xhtml(idx, total, article, digest)
+            qr_href = f"images/qr_{idx:02d}.png" if idx in qr_images else None
+            chapter_xhtml = _render_article_xhtml(idx, total, article, digest, qr_href=qr_href)
             zf.writestr(
                 f"OEBPS/article_{idx:02d}.xhtml",
                 chapter_xhtml,

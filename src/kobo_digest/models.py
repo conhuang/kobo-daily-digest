@@ -38,6 +38,8 @@ class Article:
     cjk_char_count: int = 0
     summary: Optional[str] = None
     hsk: Optional[HskRating] = None
+    is_fallback: bool = False
+    fallback_reason: Optional[str] = None
 
     @property
     def read_minutes(self) -> int:

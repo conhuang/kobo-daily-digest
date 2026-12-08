@@ -12,6 +12,8 @@ dependencies = [
     "trafilatura>=1.8.0",
     "lxml>=4.9.0",
     "jieba>=0.42.1",
+    "pypdf>=4.0.0",
+    "segno>=1.6.0",
 ]
 
 [project.optional-dependencies]
