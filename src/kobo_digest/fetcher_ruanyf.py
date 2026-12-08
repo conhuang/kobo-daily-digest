@@ -10,6 +10,7 @@ from lxml import etree, html as lxml_html
 import requests
 
 from .article_extractor import USER_AGENT, count_text_metrics, sanitize_fragment_to_xhtml
+from .hsk import rate_hsk_difficulty
 from .models import Article, Digest
 
 logger = logging.getLogger(__name__)
@@ -105,6 +106,7 @@ def split_weekly_html_into_chapters(
                 domain="ruanyifeng.com",
                 word_count=latin_words,
                 cjk_char_count=cjk_chars,
+                hsk=rate_hsk_difficulty(body_xhtml),
             )
         )
 
@@ -123,6 +125,7 @@ def split_weekly_html_into_chapters(
                     domain="ruanyifeng.com",
                     word_count=latin_words,
                     cjk_char_count=cjk_chars,
+                    hsk=rate_hsk_difficulty(body_xhtml),
                 )
             )
 

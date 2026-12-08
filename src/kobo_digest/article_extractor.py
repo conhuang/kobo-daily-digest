@@ -266,6 +266,29 @@ def sanitize_fragment_to_xhtml(raw_html: str) -> Tuple[str, int]:
     return xhtml, word_count
 
 
+META_CHARSET_RE = re.compile(
+    rb"""<meta[^>]+charset=["']?\s*([A-Za-z0-9._-]+)""",
+    re.IGNORECASE,
+)
+
+
+def _detect_html_encoding(raw: bytes, content_type: str, resp_encoding: Optional[str]) -> str:
+    """Resolve the true HTML character encoding without falling prey to requests' ISO-8859-1 default."""
+    if "charset=" in content_type and resp_encoding:
+        return resp_encoding
+    head = raw[:4096]
+    match = META_CHARSET_RE.search(head)
+    if match:
+        candidate = match.group(1).decode("ascii", errors="ignore").strip()
+        if candidate:
+            return candidate
+    try:
+        raw.decode("utf-8")
+        return "utf-8"
+    except UnicodeDecodeError:
+        return resp_encoding or "utf-8"
+
+
 def fetch_html(session: requests.Session, url: str, timeout: int = 12) -> Optional[str]:
     """Fetch a web page with size cap and content-type check."""
     try:
@@ -300,7 +323,7 @@ def fetch_html(session: requests.Session, url: str, timeout: int = 12) -> Option
                     return None
                 chunks.append(chunk)
             raw = b"".join(chunks)
-            encoding = resp.encoding or resp.apparent_encoding or "utf-8"
+            encoding = _detect_html_encoding(raw, content_type, resp.encoding)
             return raw.decode(encoding, errors="replace")
     except Exception as exc:
         logger.debug("Failed fetching %s: %s", url, exc)

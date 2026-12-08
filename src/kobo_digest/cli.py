@@ -9,6 +9,7 @@ from typing import Dict, List, Optional
 
 from .epub_builder import build_epub
 from .fetcher_bbc_zh import fetch_bbc_zh_digest
+from .fetcher_cctv import fetch_cctv_digest
 from .fetcher_hn import fetch_hn_digest
 from .fetcher_ruanyf import fetch_ruanyf_digest
 from .fetcher_tldr import fetch_tldr_digest
@@ -17,7 +18,7 @@ from .storage import purge_old_digests, write_manifest_and_index
 
 logger = logging.getLogger(__name__)
 
-SUPPORTED_SOURCES = ("hn", "tldr", "bbc-zh", "ruanyf")
+SUPPORTED_SOURCES = ("hn", "tldr", "bbc-zh", "ruanyf", "cctv")
 
 
 def cmd_build(args: argparse.Namespace) -> int:
@@ -49,6 +50,11 @@ def cmd_build(args: argparse.Namespace) -> int:
             digest = fetch_ruanyf_digest(
                 digest_date=target_date,
                 retention_days=args.retention_days,
+            )
+        elif source == "cctv":
+            digest = fetch_cctv_digest(
+                digest_date=target_date,
+                max_articles=min(args.max_articles, 10),
             )
         else:
             logger.error("Unknown source %r (supported: %s)", source, ", ".join(SUPPORTED_SOURCES))
@@ -88,7 +94,7 @@ def cmd_purge(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="kobo-digest",
-        description="Build daily EPUB digests (HN, TLDR Tech, BBC 中文, 阮一峰周刊) for Kobo with 4-day auto-purge.",
+        description="Build daily EPUB digests (HN, TLDR Tech, BBC 中文, 阮一峰周刊, 央视网精选) for Kobo with 4-day auto-purge.",
     )
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable debug logging.")
     sub = parser.add_subparsers(dest="command", required=True)
