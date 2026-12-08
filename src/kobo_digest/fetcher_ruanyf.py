@@ -12,6 +12,7 @@ import requests
 from .article_extractor import USER_AGENT, count_text_metrics, sanitize_fragment_to_xhtml
 from .hsk import rate_hsk_difficulty
 from .models import Article, Digest
+from .storage import effective_retention_days
 
 logger = logging.getLogger(__name__)
 
@@ -145,7 +146,8 @@ def fetch_ruanyf_digest(
     resp.raise_for_status()
 
     entries = parse_ruanyf_atom_weekly_entries(resp.content)
-    cutoff = target_date - timedelta(days=retention_days)
+    window_days = effective_retention_days("RUANYF", retention_days)
+    cutoff = target_date - timedelta(days=window_days)
     max_date = target_date + timedelta(days=1)  # allow UTC / UTC+8 date ahead of local time
 
     chosen = None

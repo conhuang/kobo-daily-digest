@@ -14,6 +14,22 @@ from .models import Digest
 logger = logging.getLogger(__name__)
 
 DIGEST_FILENAME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})-([A-Za-z0-9_-]+)\.epub$")
+WEEKLY_MIN_RETENTION_DAYS = 8
+SOURCE_MIN_RETENTION_DAYS: Dict[str, int] = {
+    "RUANYF": WEEKLY_MIN_RETENTION_DAYS,
+}
+
+
+def effective_retention_days(source_code: str, base_retention_days: int) -> int:
+    """Return effective retention days for a digest source.
+
+    Weekly sources like RUANYF keep at least 8 days so an issue stays active
+    until the next week's issue is published.
+    """
+    if base_retention_days < 1:
+        raise ValueError("retention_days must be >= 1")
+    min_days = SOURCE_MIN_RETENTION_DAYS.get(source_code.upper(), 1)
+    return max(base_retention_days, min_days)
 
 
 def parse_digest_filename(filename: str) -> Optional[Tuple[date, str]]:
@@ -34,7 +50,10 @@ def purge_old_digests(
     retention_days: int = 4,
     today: Optional[date] = None,
 ) -> List[Path]:
-    """Delete digest EPUBs older than `retention_days` (keeps today + past retention_days-1 days).
+    """Delete digest EPUBs older than their effective retention window.
+
+    Daily sources keep `retention_days` days (today + past retention_days-1 days);
+    weekly sources such as RUANYF keep at least 8 days via `effective_retention_days()`.
 
     Example: retention_days=4 on 2026-11-26 keeps Nov 26, 25, 24, 23 and purges <= Nov 22.
     """
@@ -42,7 +61,6 @@ def purge_old_digests(
         raise ValueError("retention_days must be >= 1")
 
     ref_today = today or date.today()
-    cutoff = ref_today - timedelta(days=retention_days)
     removed: List[Path] = []
 
     if not out_dir.exists():
@@ -54,9 +72,17 @@ def purge_old_digests(
         parsed = parse_digest_filename(entry.name)
         if not parsed:
             continue
-        file_date, _ = parsed
+        file_date, source_code = parsed
+        item_retention = effective_retention_days(source_code, retention_days)
+        cutoff = ref_today - timedelta(days=item_retention)
         if file_date <= cutoff:
-            logger.info("Purging expired digest: %s (date=%s <= cutoff=%s)", entry.name, file_date, cutoff)
+            logger.info(
+                "Purging expired digest: %s (date=%s <= cutoff=%s, retention=%dd)",
+                entry.name,
+                file_date,
+                cutoff,
+                item_retention,
+            )
             entry.unlink()
             removed.append(entry)
 
@@ -117,6 +143,7 @@ def write_manifest_and_index(
                 "date": file_date.isoformat(),
                 "title": title,
                 "article_count": article_count,
+                "retention_days": effective_retention_days(source_code, retention_days),
                 "size_bytes": path.stat().st_size,
                 "sha256": _sha256_file(path),
                 "url": path.name,

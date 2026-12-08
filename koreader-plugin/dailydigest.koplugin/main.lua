@@ -37,8 +37,12 @@ local T = ffiUtil.template
 
 local DEFAULT_FEED_URL = "https://conhuang.github.io/kobo-daily-digest/digests/manifest.json"
 local DEFAULT_RETENTION_DAYS = 4
+local WEEKLY_MIN_RETENTION_DAYS = 8
+local SOURCE_MIN_RETENTION_DAYS = {
+    RUANYF = WEEKLY_MIN_RETENTION_DAYS,
+}
 local AUTO_SYNC_COOLDOWN_SEC = 1800 -- 30 minutes
-local DIGEST_FILENAME_PATTERN = "^(%d%d%d%d)%-(%d%d)%-(%d%d)%-[%w_%-]+%.epub$"
+local DIGEST_FILENAME_PATTERN = "^(%d%d%d%d)%-(%d%d)%-(%d%d)%-([%w_%-]+)%.epub$"
 
 local DailyDigest = WidgetContainer:extend{
     name = "dailydigest",
@@ -62,10 +66,26 @@ local function getDefaultDownloadDir()
     return trimSlash(DataStorage:getFullDataDir()) .. "/DailyReads"
 end
 
-local function parseDigestDateSeconds(filename)
-    local y, m, d = filename:match(DIGEST_FILENAME_PATTERN)
-    if not y then return nil end
-    return os.time({
+local function getEffectiveRetentionDays(base_retention_days, source_code, item_retention_days)
+    local days = tonumber(base_retention_days) or DEFAULT_RETENTION_DAYS
+    if type(source_code) == "string" then
+        local min_days = SOURCE_MIN_RETENTION_DAYS[string.upper(source_code)]
+        if min_days and min_days > days then
+            days = min_days
+        end
+    end
+    local manifest_days = tonumber(item_retention_days)
+    if manifest_days and manifest_days > days then
+        days = manifest_days
+    end
+    return days
+end
+
+local function parseDigestFilename(filename)
+    if type(filename) ~= "string" then return nil, nil end
+    local y, m, d, source_code = filename:match(DIGEST_FILENAME_PATTERN)
+    if not y then return nil, nil end
+    local date_sec = os.time({
         year = tonumber(y),
         month = tonumber(m),
         day = tonumber(d),
@@ -73,6 +93,7 @@ local function parseDigestDateSeconds(filename)
         min = 0,
         sec = 0,
     })
+    return date_sec, source_code
 end
 
 local function getTodayMidnightSeconds()
@@ -428,19 +449,26 @@ function DailyDigest:deleteLocalDigest(full_path)
     return true
 end
 
-function DailyDigest:purgeExpiredLocal()
+function DailyDigest:purgeExpiredLocal(retention_by_filename)
     self.download_dir = self:getDownloadDir()
     if lfs.attributes(self.download_dir, "mode") ~= "directory" then
         return 0
     end
 
+    local retention_map = retention_by_filename or self.manifest_retentions
     local today_sec = getTodayMidnightSeconds()
-    local max_age_sec = self.retention_days * 86400
     local purged = 0
 
     for entry in lfs.dir(self.download_dir) do
-        local file_date_sec = parseDigestDateSeconds(entry)
+        local file_date_sec, source_code = parseDigestFilename(entry)
         if file_date_sec then
+            local item_retention = retention_map and retention_map[entry] or nil
+            local effective_days = getEffectiveRetentionDays(
+                self.retention_days,
+                source_code,
+                item_retention
+            )
+            local max_age_sec = effective_days * 86400
             local age_sec = today_sec - file_date_sec
             if age_sec >= max_age_sec then
                 local full_path = self.download_dir .. "/" .. entry
@@ -499,38 +527,51 @@ function DailyDigest:syncDigests(is_auto)
         end
 
         local today_sec = getTodayMidnightSeconds()
-        local max_age_sec = self.retention_days * 86400
+        local manifest_retentions = {}
         local downloaded = 0
         local failed = 0
 
         for _, item in ipairs(manifest.digests) do
             local filename = type(item) == "table" and item.filename or nil
-            if filename and filename:match(DIGEST_FILENAME_PATTERN) then
-                local file_date_sec = parseDigestDateSeconds(filename)
-                local is_expired = file_date_sec and ((today_sec - file_date_sec) >= max_age_sec)
+            if filename then
+                local file_date_sec, source_code = parseDigestFilename(filename)
+                if file_date_sec then
+                    local item_retention = tonumber(item.retention_days)
+                    if item_retention and item_retention >= 1 then
+                        manifest_retentions[filename] = item_retention
+                    end
+                    local effective_days = getEffectiveRetentionDays(
+                        self.retention_days,
+                        item.source or source_code,
+                        item_retention
+                    )
+                    local max_age_sec = effective_days * 86400
+                    local is_expired = (today_sec - file_date_sec) >= max_age_sec
 
-                if not is_expired then
-                    local dest_path = self.download_dir .. "/" .. filename
-                    local local_size = lfs.attributes(dest_path, "size")
-                    local remote_size = tonumber(item.size_bytes)
-                    local needs_download = (not local_size) or (remote_size and local_size ~= remote_size)
+                    if not is_expired then
+                        local dest_path = self.download_dir .. "/" .. filename
+                        local local_size = lfs.attributes(dest_path, "size")
+                        local remote_size = tonumber(item.size_bytes)
+                        local needs_download = (not local_size) or (remote_size and local_size ~= remote_size)
 
-                    if needs_download then
-                        local item_url = socket_url.absolute(self.feed_url, item.url or filename)
-                        logger.info("DailyDigest: downloading", item_url, "->", dest_path)
-                        local dl_ok, dl_err = self:httpDownloadToFile(item_url, dest_path)
-                        if dl_ok then
-                            downloaded = downloaded + 1
-                        else
-                            logger.warn("DailyDigest: download failed:", filename, dl_err)
-                            failed = failed + 1
+                        if needs_download then
+                            local item_url = socket_url.absolute(self.feed_url, item.url or filename)
+                            logger.info("DailyDigest: downloading", item_url, "->", dest_path)
+                            local dl_ok, dl_err = self:httpDownloadToFile(item_url, dest_path)
+                            if dl_ok then
+                                downloaded = downloaded + 1
+                            else
+                                logger.warn("DailyDigest: download failed:", filename, dl_err)
+                                failed = failed + 1
+                            end
                         end
                     end
                 end
             end
         end
 
-        local purged = self:purgeExpiredLocal()
+        self.manifest_retentions = manifest_retentions
+        local purged = self:purgeExpiredLocal(manifest_retentions)
 
         self.last_sync_ts = os.time()
         self.last_sync_date = os.date("%Y-%m-%d")
