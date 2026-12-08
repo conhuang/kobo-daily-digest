@@ -46,16 +46,20 @@ local DailyDigest = WidgetContainer:extend{
     syncing = false,
 }
 
-local function getDefaultDownloadDir()
-    if Device:isKobo() then
-        return (Device.home_dir or "/mnt/onboard") .. "/DailyReads"
-    end
-    return DataStorage:getFullDataDir() .. "/DailyReads"
-end
-
 local function trimSlash(path)
     if not path then return "" end
     return (path:gsub("/+$", ""))
+end
+
+local function getDefaultDownloadDir()
+    local home_dir = G_reader_settings and G_reader_settings:readSetting("home_dir")
+    if home_dir and home_dir ~= "" then
+        return trimSlash(home_dir) .. "/DailyReads"
+    end
+    if Device:isKobo() then
+        return trimSlash(Device.home_dir or "/mnt/onboard") .. "/DailyReads"
+    end
+    return trimSlash(DataStorage:getFullDataDir()) .. "/DailyReads"
 end
 
 local function parseDigestDateSeconds(filename)
@@ -92,7 +96,13 @@ end
 function DailyDigest:loadSettings()
     self.settings = LuaSettings:open(self.settings_file)
     self.feed_url = self.settings:readSetting("feed_url") or DEFAULT_FEED_URL
-    self.download_dir = trimSlash(self.settings:readSetting("download_dir") or getDefaultDownloadDir())
+    local saved_custom_dir = self.settings:readSetting("custom_download_dir")
+    if saved_custom_dir and saved_custom_dir ~= "" then
+        self.custom_download_dir = trimSlash(saved_custom_dir)
+    else
+        self.custom_download_dir = nil
+    end
+    self.download_dir = self:getDownloadDir()
     self.retention_days = tonumber(self.settings:readSetting("retention_days")) or DEFAULT_RETENTION_DAYS
     if self.settings:has("auto_sync") then
         self.auto_sync = self.settings:isTrue("auto_sync")
@@ -103,9 +113,22 @@ function DailyDigest:loadSettings()
     self.last_sync_date = self.settings:readSetting("last_sync_date") or ""
 end
 
+function DailyDigest:getDownloadDir()
+    if self.custom_download_dir and self.custom_download_dir ~= "" then
+        return self.custom_download_dir
+    end
+    return getDefaultDownloadDir()
+end
+
 function DailyDigest:saveSettings()
     self.settings:saveSetting("feed_url", self.feed_url)
-    self.settings:saveSetting("download_dir", self.download_dir)
+    if self.custom_download_dir and self.custom_download_dir ~= "" then
+        self.settings:saveSetting("custom_download_dir", self.custom_download_dir)
+    else
+        self.settings:delSetting("custom_download_dir")
+    end
+    -- Clean up legacy auto-persisted download_dir key so default follows KOReader's home_dir.
+    self.settings:delSetting("download_dir")
     self.settings:saveSetting("retention_days", self.retention_days)
     self.settings:saveSetting("auto_sync", self.auto_sync)
     self.settings:saveSetting("last_sync_ts", self.last_sync_ts)
@@ -214,6 +237,7 @@ function DailyDigest:getSubMenuItems()
                 },
                 {
                     text_func = function()
+                        self.download_dir = self:getDownloadDir()
                         return T(_("Folder: %1"), self.download_dir)
                     end,
                     keep_menu_open = true,
@@ -284,7 +308,8 @@ function DailyDigest:chooseDownloadDir(touchmenu_instance)
     self:ensureDownloadDir()
     require("ui/downloadmgr"):new{
         onConfirm = function(path)
-            self.download_dir = trimSlash(path)
+            self.custom_download_dir = trimSlash(path)
+            self.download_dir = self:getDownloadDir()
             self:saveSettings()
             if touchmenu_instance then
                 touchmenu_instance:updateItems()
@@ -313,6 +338,7 @@ function DailyDigest:editRetentionDays(touchmenu_instance)
 end
 
 function DailyDigest:ensureDownloadDir()
+    self.download_dir = self:getDownloadDir()
     if lfs.attributes(self.download_dir, "mode") ~= "directory" then
         util.makePath(self.download_dir)
     end
@@ -403,6 +429,7 @@ function DailyDigest:deleteLocalDigest(full_path)
 end
 
 function DailyDigest:purgeExpiredLocal()
+    self.download_dir = self:getDownloadDir()
     if lfs.attributes(self.download_dir, "mode") ~= "directory" then
         return 0
     end
