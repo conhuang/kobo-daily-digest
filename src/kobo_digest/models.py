@@ -21,6 +21,20 @@ class HskRating:
 
 
 @dataclass
+class Comment:
+    """A single discussion comment (possibly with nested replies), e.g. from Hacker News."""
+
+    author: str
+    body_xhtml: str
+    replies: List[Comment] = field(default_factory=list)
+    timestamp: Optional[int] = None
+
+    def total_count(self) -> int:
+        """Total number of comments in this subtree, including self."""
+        return 1 + sum(reply.total_count() for reply in self.replies)
+
+
+@dataclass
 class Article:
     """A single cleaned article ready to be rendered as an EPUB chapter."""
 
@@ -38,6 +52,7 @@ class Article:
     cjk_char_count: int = 0
     summary: Optional[str] = None
     hsk: Optional[HskRating] = None
+    comments: List[Comment] = field(default_factory=list)
 
     @property
     def read_minutes(self) -> int:

@@ -10,7 +10,11 @@ from typing import Dict, List, Optional
 from .epub_builder import build_epub
 from .fetcher_bbc_zh import fetch_bbc_zh_digest
 from .fetcher_cctv import fetch_cctv_digest
-from .fetcher_hn import fetch_hn_digest
+from .fetcher_hn import (
+    DEFAULT_MAX_COMMENT_DEPTH,
+    DEFAULT_MAX_COMMENT_THREADS,
+    fetch_hn_digest,
+)
 from .fetcher_ruanyf import fetch_ruanyf_digest
 from .fetcher_tldr import fetch_tldr_digest
 from .models import Digest
@@ -34,6 +38,8 @@ def cmd_build(args: argparse.Namespace) -> int:
                 digest_date=target_date,
                 max_articles=args.max_articles,
                 candidate_pool=args.candidate_pool,
+                max_comment_threads=args.max_comment_threads,
+                max_comment_depth=args.max_comment_depth,
             )
         elif source == "tldr":
             digest = fetch_tldr_digest(
@@ -110,6 +116,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_build.add_argument("--out", default="dist/digests", help="Output directory for EPUBs and manifest.json.")
     p_build.add_argument("--max-articles", type=int, default=15, help="Max readable articles per digest (default: 15).")
     p_build.add_argument("--candidate-pool", type=int, default=40, help="Candidate HN stories to inspect (default: 40).")
+    p_build.add_argument(
+        "--max-comment-threads",
+        type=int,
+        default=DEFAULT_MAX_COMMENT_THREADS,
+        help=f"Max top HN comment threads per story; 0 to disable (default: {DEFAULT_MAX_COMMENT_THREADS}).",
+    )
+    p_build.add_argument(
+        "--max-comment-depth",
+        type=int,
+        default=DEFAULT_MAX_COMMENT_DEPTH,
+        help=f"Max reply nesting depth per HN comment thread (default: {DEFAULT_MAX_COMMENT_DEPTH}).",
+    )
     p_build.add_argument("--retention-days", type=int, default=4, help="Days of digests to keep (default: 4).")
     p_build.add_argument("--date", default=None, help="Override digest date (YYYY-MM-DD, defaults to today).")
     p_build.set_defaults(func=cmd_build)

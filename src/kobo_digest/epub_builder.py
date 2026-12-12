@@ -3,12 +3,12 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import html
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 import uuid
 import zipfile
 
 from .hsk import format_hsk_range
-from .models import Article, Digest
+from .models import Article, Comment, Digest
 
 EINK_CSS = """\
 body {
@@ -153,6 +153,93 @@ th, td {
   color: #555;
   margin-top: 0.2em;
 }
+.toc-sub a {
+  color: #333;
+  text-decoration: underline;
+}
+.comments-section {
+  margin-top: 1.8em;
+  padding-top: 0.9em;
+  border-top: 2px solid #333;
+}
+.comments-heading {
+  font-size: 1.2em;
+  margin-top: 0;
+  margin-bottom: 0.25em;
+}
+.comments-meta {
+  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Noto Sans CJK SC", "PingFang SC", sans-serif;
+  font-size: 0.8em;
+  color: #555;
+  margin-bottom: 0.9em;
+}
+.comments-meta a {
+  color: #333;
+  text-decoration: underline;
+}
+.comment-thread {
+  margin-top: 1.0em;
+  padding-top: 0.75em;
+  border-top: 1px solid #bbb;
+}
+.comment {
+  margin-bottom: 0.75em;
+}
+.comment-depth-1 {
+  margin-left: 0.9em;
+  padding-left: 0.65em;
+  border-left: 2px solid #777;
+}
+.comment-depth-2 {
+  margin-left: 1.8em;
+  padding-left: 0.65em;
+  border-left: 1px solid #999;
+}
+.comment-depth-3 {
+  margin-left: 2.5em;
+  padding-left: 0.65em;
+  border-left: 1px dotted #aaa;
+}
+.comment-header {
+  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Noto Sans CJK SC", "PingFang SC", sans-serif;
+  font-size: 0.8em;
+  color: #333;
+  margin-bottom: 0.25em;
+  page-break-after: avoid;
+}
+.thread-badge {
+  display: inline-block;
+  border: 1px solid #555;
+  padding: 0.02em 0.35em;
+  font-weight: bold;
+  font-size: 0.9em;
+  margin-right: 0.35em;
+  color: #111;
+}
+.comment-author {
+  font-weight: bold;
+  color: #111;
+}
+.comment-op {
+  display: inline-block;
+  border: 1px solid #444;
+  padding: 0 0.28em;
+  font-size: 0.85em;
+  font-weight: bold;
+  margin-left: 0.3em;
+  color: #222;
+}
+.comment-body {
+  font-size: 0.92em;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+}
+.comment-body p {
+  margin-bottom: 0.55em;
+}
+.comment-body p:last-child {
+  margin-bottom: 0;
+}
 .article-footer {
   margin-top: 1.6em;
   padding-top: 0.6em;
@@ -199,7 +286,11 @@ def _render_hsk_breakdown_box(article: Article) -> str:
     return "\n".join(lines)
 
 
-def _article_meta_line(article: Article, is_zh: bool) -> str:
+def _article_meta_line(
+    article: Article,
+    is_zh: bool,
+    comments_href: Optional[str] = None,
+) -> str:
     bits: List[str] = []
     if article.hsk is not None:
         bits.append(f'<span class="hsk-badge">{_esc(article.hsk.label)}</span>')
@@ -209,8 +300,14 @@ def _article_meta_line(article: Article, is_zh: bool) -> str:
         bits.append(_esc(article.domain))
     if article.score is not None:
         bits.append(f"{article.score} pts")
-    if article.comment_count is not None:
-        bits.append(f"{article.comment_count} comments")
+    if article.comment_count is not None or (comments_href and article.comments):
+        shown = sum(c.total_count() for c in article.comments)
+        display_count = max(article.comment_count or 0, shown)
+        label = f"{display_count} comment" if display_count == 1 else f"{display_count} comments"
+        if comments_href:
+            bits.append(f'<a href="{_esc(comments_href)}">{label}</a>')
+        else:
+            bits.append(label)
     if article.author:
         bits.append(_esc(article.author) if is_zh else f"by {_esc(article.author)}")
     if is_zh:
@@ -222,6 +319,81 @@ def _article_meta_line(article: Article, is_zh: bool) -> str:
     return " · ".join(bits)
 
 
+def _render_comment_tree(
+    comment: Comment,
+    depth: int,
+    thread_idx: Optional[int],
+    op_author: Optional[str],
+) -> List[str]:
+    depth_cls = f"comment-depth-{min(depth, 3)}"
+    header_parts: List[str] = []
+    if thread_idx is not None:
+        header_parts.append(f'<span class="thread-badge">Thread {thread_idx}</span>')
+    header_parts.append(f'<span class="comment-author">{_esc(comment.author)}</span>')
+    if op_author and comment.author == op_author:
+        header_parts.append('<span class="comment-op">OP</span>')
+    header_html = " ".join(header_parts)
+
+    blocks = [
+        f'      <div class="comment {depth_cls}">\n'
+        f'        <div class="comment-header">{header_html}</div>\n'
+        f'        <div class="comment-body">\n'
+        f"{comment.body_xhtml}\n"
+        f"        </div>\n"
+        f"      </div>"
+    ]
+    for reply in comment.replies:
+        blocks.extend(_render_comment_tree(reply, depth + 1, None, op_author))
+    return blocks
+
+
+def _render_comments_section(article: Article) -> str:
+    if not article.comments:
+        return ""
+
+    thread_count = len(article.comments)
+    shown_count = sum(c.total_count() for c in article.comments)
+    thread_word = "thread" if thread_count == 1 else "threads"
+    comment_word = "comment" if shown_count == 1 else "comments"
+
+    if article.comment_count and article.comment_count > shown_count:
+        meta_text = (
+            f"Showing top {thread_count} {thread_word} "
+            f"({shown_count} of {article.comment_count} comments)"
+        )
+    else:
+        meta_text = f"Showing top {thread_count} {thread_word} ({shown_count} {comment_word})"
+
+    if article.comments_url:
+        meta_html = (
+            f'{meta_text} · <a href="{_esc(article.comments_url)}">Full discussion on HN</a>'
+        )
+    else:
+        meta_html = meta_text
+
+    thread_blocks: List[str] = []
+    for thread_idx, root_comment in enumerate(article.comments, start=1):
+        items_html = "\n".join(
+            _render_comment_tree(
+                root_comment,
+                depth=0,
+                thread_idx=thread_idx,
+                op_author=article.author,
+            )
+        )
+        thread_blocks.append(
+            f'    <div class="comment-thread">\n{items_html}\n    </div>'
+        )
+    threads_markup = "\n".join(thread_blocks)
+    return (
+        '  <section id="hn-comments" class="comments-section">\n'
+        '    <h2 class="comments-heading">Top Hacker News Comment Threads</h2>\n'
+        f'    <div class="comments-meta">{meta_html}</div>\n'
+        f"{threads_markup}\n"
+        "  </section>\n"
+    )
+
+
 def _render_overview_xhtml(digest: Digest) -> str:
     is_zh = _is_zh(digest)
     lang = _esc(digest.language)
@@ -230,10 +402,11 @@ def _render_overview_xhtml(digest: Digest) -> str:
     items_html: List[str] = []
     for idx, article in enumerate(digest.articles, start=1):
         href = f"article_{idx:02d}.xhtml"
+        comments_href = f"{href}#hn-comments" if article.comments else None
         items_html.append(
             f'<li class="toc-item">'
             f'<div class="toc-title"><a href="{href}">{idx}. {_esc(article.title)}</a></div>'
-            f'<div class="toc-sub">{_article_meta_line(article, is_zh)}</div>'
+            f'<div class="toc-sub">{_article_meta_line(article, is_zh, comments_href=comments_href)}</div>'
             f"</li>"
         )
     list_markup = "\n".join(items_html)
@@ -271,7 +444,8 @@ def _render_article_xhtml(idx: int, total: int, article: Article, digest: Digest
     lang = _esc(digest.language)
     body_class = ' class="lang-zh"' if is_zh else ""
 
-    meta = _article_meta_line(article, is_zh)
+    comments_href = "#hn-comments" if article.comments else None
+    meta = _article_meta_line(article, is_zh, comments_href=comments_href)
     if is_zh:
         pos_label = f"第 {idx} / {total} 篇"
         links: List[str] = [f'<a href="{_esc(article.url)}">原文链接</a>']
@@ -294,6 +468,7 @@ def _render_article_xhtml(idx: int, total: int, article: Article, digest: Digest
             f"    <p>{_esc(article.summary)}</p>\n"
             "  </div>\n"
         )
+    comments_block = _render_comments_section(article)
 
     return f"""\
 <?xml version="1.0" encoding="utf-8"?>
@@ -310,7 +485,7 @@ def _render_article_xhtml(idx: int, total: int, article: Article, digest: Digest
 {hsk_block}{summary_block}  <div class="article-body">
 {article.body_xhtml}
   </div>
-  <div class="article-footer">{footer_links}</div>
+{comments_block}  <div class="article-footer">{footer_links}</div>
 </body>
 </html>
 """
@@ -324,9 +499,23 @@ def _render_nav_xhtml(digest: Digest) -> str:
 
     nav_items = [f'<li><a href="overview.xhtml">{front_label}</a></li>']
     for idx, article in enumerate(digest.articles, start=1):
-        nav_items.append(
-            f'<li><a href="article_{idx:02d}.xhtml">{_esc(_chapter_toc_label(idx, article))}</a></li>'
-        )
+        href = f"article_{idx:02d}.xhtml"
+        label = _esc(_chapter_toc_label(idx, article))
+        if article.comments:
+            comments_label = (
+                f"热门评论（{len(article.comments)}）"
+                if is_zh
+                else f"Top Comment Threads ({len(article.comments)})"
+            )
+            nav_items.append(
+                f'<li><a href="{href}">{label}</a>\n'
+                f"        <ol>\n"
+                f'          <li><a href="{href}#hn-comments">{_esc(comments_label)}</a></li>\n'
+                f"        </ol>\n"
+                f"      </li>"
+            )
+        else:
+            nav_items.append(f'<li><a href="{href}">{label}</a></li>')
     items_markup = "\n      ".join(nav_items)
     return f"""\
 <?xml version="1.0" encoding="utf-8"?>
@@ -349,28 +538,54 @@ def _render_nav_xhtml(digest: Digest) -> str:
 
 
 def _render_toc_ncx(book_id: str, digest: Digest) -> str:
-    front_label = "目录" if _is_zh(digest) else "Front Page Contents"
+    is_zh = _is_zh(digest)
+    front_label = "目录" if is_zh else "Front Page Contents"
+    has_comments = any(a.comments for a in digest.articles)
+    depth = "2" if has_comments else "1"
+
     nav_points: List[str] = [
         f"""    <navPoint id="navpoint-1" playOrder="1">
       <navLabel><text>{front_label}</text></navLabel>
       <content src="overview.xhtml"/>
     </navPoint>"""
     ]
+    order = 1
     for idx, article in enumerate(digest.articles, start=1):
-        order = idx + 1
-        nav_points.append(
-            f"""    <navPoint id="navpoint-{order}" playOrder="{order}">
+        order += 1
+        art_order = order
+        href = f"article_{idx:02d}.xhtml"
+        if article.comments:
+            order += 1
+            comm_order = order
+            comments_label = (
+                f"热门评论（{len(article.comments)}）"
+                if is_zh
+                else f"Top Comment Threads ({len(article.comments)})"
+            )
+            nav_points.append(
+                f"""    <navPoint id="navpoint-{art_order}" playOrder="{art_order}">
       <navLabel><text>{_esc(_chapter_toc_label(idx, article))}</text></navLabel>
-      <content src="article_{idx:02d}.xhtml"/>
+      <content src="{href}"/>
+      <navPoint id="navpoint-{comm_order}" playOrder="{comm_order}">
+        <navLabel><text>{_esc(comments_label)}</text></navLabel>
+        <content src="{href}#hn-comments"/>
+      </navPoint>
     </navPoint>"""
-        )
+            )
+        else:
+            nav_points.append(
+                f"""    <navPoint id="navpoint-{art_order}" playOrder="{art_order}">
+      <navLabel><text>{_esc(_chapter_toc_label(idx, article))}</text></navLabel>
+      <content src="{href}"/>
+    </navPoint>"""
+            )
     nav_map = "\n".join(nav_points)
     return f"""\
 <?xml version="1.0" encoding="utf-8"?>
 <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
   <head>
     <meta name="dtb:uid" content="{_esc(book_id)}"/>
-    <meta name="dtb:depth" content="1"/>
+    <meta name="dtb:depth" content="{depth}"/>
     <meta name="dtb:totalPageCount" content="0"/>
     <meta name="dtb:maxPageNumber" content="0"/>
   </head>

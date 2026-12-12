@@ -7,7 +7,7 @@ Works with **both** KOReader and Stock Kobo (Nickel) since digests are standard 
 ## How It Works
 
 1. **GitHub Actions (daily at 13:00 UTC / 5–6 AM PT)** runs `kobo-digest build`:
-   - **Hacker News (`YYYY-MM-DD-HN.epub`)**: Top stories via the official HN Firebase API + full articles via `trafilatura`.
+   - **Hacker News (`YYYY-MM-DD-HN.epub`)**: Top stories via the official HN Firebase API + full articles via `trafilatura` + top comment threads per story.
    - **TLDR Tech (`YYYY-MM-DD-TLDR.epub`)**: Latest TLDR Tech issue via `tldr.tech/api/rss/tech`, sponsor-filtered, with TLDR summaries + full linked articles.
    - **BBC 中文 (`YYYY-MM-DD-BBC-ZH.epub`)**: Daily Simplified Chinese news articles from BBC 中文 (`/simp`), pure Chinese with `zh-Hans` typography and HSK 3.0 difficulty ratings.
    - **阮一峰科技爱好者周刊 (`YYYY-MM-DD-RUANYF.epub`)**: Weekly Friday tech digest split into per-section Simplified Chinese chapters with HSK 3.0 difficulty ratings.
