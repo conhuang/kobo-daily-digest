@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from email.utils import parsedate_to_datetime
 import logging
@@ -8,7 +7,7 @@ import re
 from typing import List, Optional, Tuple
 from xml.etree import ElementTree as ET
 
-from lxml import etree, html as lxml_html
+from lxml import etree
 import requests
 
 from .article_extractor import (
@@ -16,7 +15,9 @@ from .article_extractor import (
     clean_url,
     count_text_metrics,
     extract_article_xhtml,
-    fetch_html,
+    fetch_html_batch,
+    parse_html_document,
+    parse_html_fragment,
     sanitize_fragment_to_xhtml,
 )
 from .hsk import rate_hsk_difficulty
@@ -69,7 +70,7 @@ def strip_bbc_article_boilerplate(body_xhtml: str, article_title: str) -> str:
     if not body_xhtml:
         return body_xhtml
     try:
-        wrapper = lxml_html.fragment_fromstring(body_xhtml, create_parent="div")
+        wrapper = parse_html_fragment(body_xhtml, create_parent="div")
     except Exception:
         return body_xhtml
 
@@ -104,17 +105,18 @@ def strip_bbc_article_boilerplate(body_xhtml: str, article_title: str) -> str:
     return "\n".join(parts).strip()
 
 
-def _fetch_bbc_article(entry: Tuple[str, str, Optional[date]]) -> Optional[Article]:
+def _build_bbc_article(
+    entry: Tuple[str, str, Optional[date]],
+    raw_html: Optional[str],
+) -> Optional[Article]:
     fallback_title, simp_url, _ = entry
-    session = requests.Session()
-    raw_html = fetch_html(session, simp_url, timeout=15)
     if not raw_html:
         return None
 
     # Prefer the Simplified Chinese <h1> from the /simp page over the RSS feed title.
     title = fallback_title
     try:
-        doc = lxml_html.fromstring(raw_html)
+        doc = parse_html_document(raw_html)
         h1_text = " ".join(doc.xpath("//h1//text()")).strip()
         if h1_text:
             title = h1_text
@@ -151,11 +153,11 @@ def fetch_bbc_zh_digest(
 ) -> Optional[Digest]:
     """Fetch recent BBC 中文 (Simplified Chinese) news articles into a pure-Chinese Digest."""
     target_date = digest_date or date.today()
-    session = requests.Session()
 
     logger.info("Fetching BBC 中文 RSS feed...")
-    resp = session.get(BBC_ZH_RSS_URL, timeout=15, headers={"User-Agent": USER_AGENT})
-    resp.raise_for_status()
+    with requests.Session() as session:
+        resp = session.get(BBC_ZH_RSS_URL, timeout=15, headers={"User-Agent": USER_AGENT})
+        resp.raise_for_status()
 
     all_items = parse_bbc_rss_items(resp.content)
     cutoff = target_date - timedelta(days=max_age_days)
@@ -167,11 +169,15 @@ def fetch_bbc_zh_digest(
         candidates = all_items[: max(max_articles * 2, 18)]
 
     logger.info("Fetching %d BBC 中文 (/simp) candidate articles...", len(candidates))
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        results = list(pool.map(_fetch_bbc_article, candidates))
+    raw_htmls = fetch_html_batch(
+        [entry[1] for entry in candidates],
+        timeout=15,
+        max_workers=max_workers,
+    )
 
     articles: List[Article] = []
-    for art in results:
+    for entry, raw_html in zip(candidates, raw_htmls):
+        art = _build_bbc_article(entry, raw_html)
         if art is not None:
             articles.append(art)
             if len(articles) >= max_articles:

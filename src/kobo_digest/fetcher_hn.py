@@ -11,7 +11,7 @@ import requests
 from .article_extractor import (
     extract_article_xhtml,
     extract_domain,
-    fetch_html,
+    fetch_html_batch,
     sanitize_fragment_to_xhtml,
     should_skip_url,
 )
@@ -159,7 +159,21 @@ def fetch_story_comments(
     return [comment for _, comment in roots]
 
 
-def _process_hn_story(item: Dict[str, Any]) -> Optional[Article]:
+def _extract_story_fetch_url(item: Dict[str, Any]) -> Optional[str]:
+    """Return the external URL to download for an HN story item, or None if no external fetch is needed."""
+    item_id = item.get("id")
+    title = (item.get("title") or "").strip()
+    if not item_id or not title or item.get("type") != "story":
+        return None
+    url = (item.get("url") or "").strip()
+    if not url or should_skip_url(url):
+        if url:
+            logger.debug("Skipping non-article URL: %s", url)
+        return None
+    return url
+
+
+def _build_hn_article(item: Dict[str, Any], raw_html: Optional[str]) -> Optional[Article]:
     item_id = item.get("id")
     title = (item.get("title") or "").strip()
     if not item_id or not title:
@@ -194,13 +208,7 @@ def _process_hn_story(item: Dict[str, Any]) -> Optional[Article]:
             word_count=word_count,
         )
 
-    if should_skip_url(url):
-        logger.debug("Skipping non-article URL: %s", url)
-        return None
-
-    with requests.Session() as session:
-        raw_html = fetch_html(session, url)
-    if not raw_html:
+    if should_skip_url(url) or not raw_html:
         return None
 
     xhtml, word_count = extract_article_xhtml(raw_html, url)
@@ -240,19 +248,24 @@ def fetch_hn_digest(
         resp.raise_for_status()
         story_ids: List[int] = resp.json()[: max(candidate_pool, max_articles * 2)]
 
-        # Fetch HN item metadata concurrently, preserving HN front-page rank order.
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            items = list(pool.map(lambda sid: _fetch_hn_item(session, sid), story_ids))
+    def _fetch_item_isolated(sid: int) -> Optional[Dict[str, Any]]:
+        with requests.Session() as item_session:
+            return _fetch_hn_item(item_session, sid)
+
+    # Fetch HN item metadata concurrently, preserving HN front-page rank order.
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        items = list(pool.map(_fetch_item_isolated, story_ids))
 
     valid_items = [item for item in items if item is not None]
     logger.info("Fetched %d candidate HN items; extracting articles...", len(valid_items))
 
-    # Extract external articles concurrently while preserving original ranking.
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        results = list(pool.map(_process_hn_story, valid_items))
+    # Download external article HTML concurrently, then parse sequentially on the main thread.
+    story_urls = [_extract_story_fetch_url(item) for item in valid_items]
+    raw_htmls = fetch_html_batch(story_urls, timeout=12, max_workers=max_workers)
 
     selected_pairs: List[Tuple[Dict[str, Any], Article]] = []
-    for item, article in zip(valid_items, results):
+    for item, raw_html in zip(valid_items, raw_htmls):
+        article = _build_hn_article(item, raw_html)
         if article is not None:
             selected_pairs.append((item, article))
             if len(selected_pairs) >= max_articles:

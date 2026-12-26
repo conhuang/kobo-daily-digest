@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, timedelta
 import html
@@ -9,7 +8,7 @@ import logging
 import re
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from lxml import etree, html as lxml_html
+from lxml import etree
 import requests
 
 from .article_extractor import (
@@ -18,7 +17,9 @@ from .article_extractor import (
     count_text_metrics,
     extract_article_xhtml,
     extract_domain,
-    fetch_html,
+    fetch_html_batch,
+    parse_html_document,
+    parse_html_fragment,
     sanitize_fragment_to_xhtml,
 )
 from .hsk import rate_hsk_difficulty
@@ -159,7 +160,7 @@ def clean_cctv_body_xhtml(body_xhtml: str) -> str:
     if not body_xhtml:
         return ""
     try:
-        wrapper = lxml_html.fragment_fromstring(body_xhtml, create_parent="div")
+        wrapper = parse_html_fragment(body_xhtml, create_parent="div")
     except Exception:
         return body_xhtml
 
@@ -202,7 +203,7 @@ def extract_cctv_article_html(
     doc: Optional[etree._Element] = None
 
     try:
-        doc = lxml_html.fromstring(raw_html)
+        doc = parse_html_document(raw_html)
         h1_nodes = doc.xpath('//*[@id="title_area"]//h1//text()') or doc.xpath("//h1//text()")
         h1_text = " ".join(" ".join(h1_nodes).split()).strip()
         if h1_text:
@@ -248,9 +249,10 @@ def extract_cctv_article_html(
     return body_xhtml, page_title, publisher
 
 
-def _fetch_cctv_article(candidate: _CctvCandidate) -> Optional[Article]:
-    session = requests.Session()
-    raw_html = fetch_html(session, candidate.url, timeout=15)
+def _build_cctv_article(
+    candidate: _CctvCandidate,
+    raw_html: Optional[str],
+) -> Optional[Article]:
     if not raw_html:
         return None
 
@@ -318,7 +320,6 @@ def fetch_cctv_digest(
     """Fetch curated Simplified Chinese articles from CCTV channels with HSK 3.0 difficulty ratings."""
     target_date = digest_date or date.today()
     cutoff = target_date - timedelta(days=max_age_days)
-    session = requests.Session()
 
     per_channel_target = max(2, (max_articles + len(channels) - 1) // max(1, len(channels)))
     per_channel_pool = max(per_channel_target * 3, 6)
@@ -327,47 +328,55 @@ def fetch_cctv_digest(
     seen_titles = set()
     channel_candidates: List[List[_CctvCandidate]] = []
 
-    for section_name, feed_url in channels:
-        try:
-            logger.info("Fetching CCTV [%s] feed...", section_name)
-            resp = session.get(feed_url, timeout=15, headers={"User-Agent": USER_AGENT})
-            resp.raise_for_status()
-            items = parse_cctv_jsonp(resp.content.decode("utf-8", errors="replace"))
-        except Exception as exc:
-            logger.warning("Failed to fetch CCTV [%s] feed (%s): %s", section_name, feed_url, exc)
-            channel_candidates.append([])
-            continue
-
-        parsed_rows: List[_CctvCandidate] = []
-        for item in items:
-            url = item["url"]
-            norm_title = re.sub(r"\s+", "", item["title"])
-            if url in seen_urls or norm_title in seen_titles:
+    with requests.Session() as session:
+        for section_name, feed_url in channels:
+            try:
+                logger.info("Fetching CCTV [%s] feed...", section_name)
+                resp = session.get(feed_url, timeout=15, headers={"User-Agent": USER_AGENT})
+                resp.raise_for_status()
+                items = parse_cctv_jsonp(resp.content.decode("utf-8", errors="replace"))
+            except Exception as exc:
+                logger.warning("Failed to fetch CCTV [%s] feed (%s): %s", section_name, feed_url, exc)
+                channel_candidates.append([])
                 continue
-            pub_date = _parse_focus_date(item["focus_date"])
-            parsed_rows.append(
-                _CctvCandidate(
-                    section=section_name,
-                    title=item["title"],
-                    url=url,
-                    pub_date=pub_date,
-                )
-            )
 
-        recent = [c for c in parsed_rows if c.pub_date is None or c.pub_date >= cutoff]
-        chosen = (recent or parsed_rows)[:per_channel_pool]
-        for c in chosen:
-            seen_urls.add(c.url)
-            seen_titles.add(re.sub(r"\s+", "", c.title))
-        channel_candidates.append(chosen)
+            parsed_rows: List[_CctvCandidate] = []
+            for item in items:
+                url = item["url"]
+                norm_title = re.sub(r"\s+", "", item["title"])
+                if url in seen_urls or norm_title in seen_titles:
+                    continue
+                pub_date = _parse_focus_date(item["focus_date"])
+                parsed_rows.append(
+                    _CctvCandidate(
+                        section=section_name,
+                        title=item["title"],
+                        url=url,
+                        pub_date=pub_date,
+                    )
+                )
+
+            recent = [c for c in parsed_rows if c.pub_date is None or c.pub_date >= cutoff]
+            chosen = (recent or parsed_rows)[:per_channel_pool]
+            for c in chosen:
+                seen_urls.add(c.url)
+                seen_titles.add(re.sub(r"\s+", "", c.title))
+            channel_candidates.append(chosen)
 
     flat_candidates = [c for bucket in channel_candidates for c in bucket]
     if not flat_candidates:
         return None
 
     logger.info("Fetching %d CCTV candidate articles across %d sections...", len(flat_candidates), len(channels))
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        fetched = list(pool.map(_fetch_cctv_article, flat_candidates))
+    raw_htmls = fetch_html_batch(
+        [c.url for c in flat_candidates],
+        timeout=15,
+        max_workers=max_workers,
+    )
+    fetched = [
+        _build_cctv_article(candidate, raw_html)
+        for candidate, raw_html in zip(flat_candidates, raw_htmls)
+    ]
 
     by_section: List[List[Article]] = []
     offset = 0
