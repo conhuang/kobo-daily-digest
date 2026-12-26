@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import html
 import logging
 import re
-from typing import List, Optional, Tuple
+import threading
+from typing import List, Optional, Sequence, Tuple
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from lxml import etree, html as lxml_html
@@ -11,6 +13,7 @@ import requests
 import trafilatura
 
 logger = logging.getLogger(__name__)
+_HTML_PARSE_LOCK = threading.RLock()
 
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -167,6 +170,25 @@ def should_skip_url(url: str) -> bool:
     return False
 
 
+def parse_html_document(raw_html: str) -> etree._Element:
+    """Parse an HTML document with a fresh lxml HTMLParser under a shared lock.
+
+    Avoids sharing lxml's module-level global html_parser across threads.
+    """
+    with _HTML_PARSE_LOCK:
+        return lxml_html.fromstring(raw_html, parser=lxml_html.HTMLParser())
+
+
+def parse_html_fragment(raw_html: str, create_parent: str = "div") -> etree._Element:
+    """Parse an HTML fragment with a fresh lxml HTMLParser under a shared lock."""
+    with _HTML_PARSE_LOCK:
+        return lxml_html.fragment_fromstring(
+            raw_html,
+            create_parent=create_parent,
+            parser=lxml_html.HTMLParser(),
+        )
+
+
 def sanitize_fragment_to_xhtml(raw_html: str) -> Tuple[str, int]:
     """Convert an arbitrary HTML fragment into strict, e-ink-friendly XHTML.
 
@@ -176,7 +198,7 @@ def sanitize_fragment_to_xhtml(raw_html: str) -> Tuple[str, int]:
         return "", 0
 
     try:
-        root = lxml_html.fragment_fromstring(raw_html, create_parent="div")
+        root = parse_html_fragment(raw_html, create_parent="div")
     except Exception:
         escaped = html.escape(raw_html)
         words = len(re.findall(r"\w+", raw_html))
@@ -330,19 +352,49 @@ def fetch_html(session: requests.Session, url: str, timeout: int = 12) -> Option
         return None
 
 
+def fetch_html_batch(
+    urls: Sequence[Optional[str]],
+    *,
+    timeout: int = 12,
+    max_workers: int = 8,
+) -> List[Optional[str]]:
+    """Download multiple HTML pages concurrently, preserving input order.
+
+    Each worker uses its own ``requests.Session`` and performs network I/O only,
+    keeping ``lxml`` / ``trafilatura`` C-extension parsing off worker threads.
+    ``None`` or empty entries in ``urls`` are skipped and yield ``None``.
+    """
+    if not urls:
+        return []
+
+    def _download(url: Optional[str]) -> Optional[str]:
+        if not url:
+            return None
+        with requests.Session() as session:
+            return fetch_html(session, url, timeout=timeout)
+
+    workers = max(1, min(max_workers, len(urls)))
+    if workers == 1:
+        return [_download(url) for url in urls]
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(_download, urls))
+
+
 def extract_article_xhtml(raw_html: str, url: str, min_chars: int = MIN_TEXT_CHARS) -> Tuple[str, int]:
     """Extract main readable article body via trafilatura and serialize as strict XHTML."""
-    extracted = trafilatura.extract(
-        raw_html,
-        url=url,
-        output_format="html",
-        include_formatting=True,
-        include_links=True,
-        include_tables=True,
-        include_images=False,
-        include_comments=False,
-        favor_precision=False,
-    )
+    with _HTML_PARSE_LOCK:
+        extracted = trafilatura.extract(
+            raw_html,
+            url=url,
+            output_format="html",
+            include_formatting=True,
+            include_links=True,
+            include_tables=True,
+            include_images=False,
+            include_comments=False,
+            favor_precision=False,
+        )
     if not extracted:
         return "", 0
 

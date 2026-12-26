@@ -6,10 +6,15 @@ import re
 from typing import List, Optional, Tuple
 from xml.etree import ElementTree as ET
 
-from lxml import etree, html as lxml_html
+from lxml import etree
 import requests
 
-from .article_extractor import USER_AGENT, count_text_metrics, sanitize_fragment_to_xhtml
+from .article_extractor import (
+    USER_AGENT,
+    count_text_metrics,
+    parse_html_fragment,
+    sanitize_fragment_to_xhtml,
+)
 from .hsk import rate_hsk_difficulty
 from .models import Article, Digest
 from .storage import effective_retention_days
@@ -61,7 +66,7 @@ def split_weekly_html_into_chapters(
     issue_title: str,
 ) -> List[Article]:
     """Split a Ruan Yifeng weekly issue's HTML into one EPUB chapter per <h2> section."""
-    wrapper = lxml_html.fragment_fromstring(content_html, create_parent="div")
+    wrapper = parse_html_fragment(content_html, create_parent="div")
 
     sections: List[Tuple[str, List[etree._Element]]] = []
     current_title: Optional[str] = None
@@ -139,11 +144,11 @@ def fetch_ruanyf_digest(
 ) -> Optional[Digest]:
     """Fetch the latest 阮一峰《科技爱好者周刊》 if published within the active retention window."""
     target_date = digest_date or date.today()
-    session = requests.Session()
 
     logger.info("Fetching 阮一峰科技爱好者周刊 Atom feed...")
-    resp = session.get(RUANYF_ATOM_URL, timeout=15, headers={"User-Agent": USER_AGENT})
-    resp.raise_for_status()
+    with requests.Session() as session:
+        resp = session.get(RUANYF_ATOM_URL, timeout=15, headers={"User-Agent": USER_AGENT})
+        resp.raise_for_status()
 
     entries = parse_ruanyf_atom_weekly_entries(resp.content)
     window_days = effective_retention_days("RUANYF", retention_days)

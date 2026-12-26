@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, timedelta
 import html
@@ -9,7 +8,6 @@ import re
 from typing import List, Optional, Tuple
 from xml.etree import ElementTree as ET
 
-from lxml import html as lxml_html
 import requests
 
 from .article_extractor import (
@@ -17,7 +15,8 @@ from .article_extractor import (
     clean_url,
     extract_article_xhtml,
     extract_domain,
-    fetch_html,
+    fetch_html_batch,
+    parse_html_document,
     should_skip_url,
 )
 from .models import Article, Digest
@@ -75,7 +74,7 @@ def parse_rss_issue_links(rss_xml: str) -> List[Tuple[date, str]]:
 
 def parse_tldr_issue_html(issue_html: str) -> List[TldrItem]:
     """Parse a TLDR Tech web issue page into non-sponsored TldrItem entries."""
-    doc = lxml_html.fromstring(issue_html)
+    doc = parse_html_document(issue_html)
     items: List[TldrItem] = []
 
     for section_el in doc.xpath("//section"):
@@ -121,22 +120,19 @@ def parse_tldr_issue_html(issue_html: str) -> List[TldrItem]:
     return items
 
 
-def _enrich_tldr_item(item: TldrItem) -> Article:
-    """Fetch the full linked article for a TLDR item, falling back cleanly to the TLDR summary."""
+def _build_tldr_article(item: TldrItem, raw_html: Optional[str]) -> Article:
+    """Build a TLDR Article from pre-fetched HTML, falling back cleanly to the TLDR summary."""
     domain = extract_domain(item.url)
     summary_words = len(re.findall(r"\b\w+\b", item.summary))
 
     body_xhtml = ""
     word_count = summary_words
 
-    if not should_skip_url(item.url):
-        session = requests.Session()
-        raw_html = fetch_html(session, item.url)
-        if raw_html:
-            extracted_xhtml, extracted_words = extract_article_xhtml(raw_html, item.url)
-            if extracted_xhtml:
-                body_xhtml = extracted_xhtml
-                word_count = summary_words + extracted_words
+    if raw_html:
+        extracted_xhtml, extracted_words = extract_article_xhtml(raw_html, item.url)
+        if extracted_xhtml:
+            body_xhtml = extracted_xhtml
+            word_count = summary_words + extracted_words
 
     if not body_xhtml:
         # Keep the story with a clean note when the linked site is paywalled or unreachable.
@@ -198,19 +194,19 @@ def fetch_tldr_digest(
 ) -> Optional[Digest]:
     """Fetch the latest TLDR Tech newsletter issue and enrich each link with full article text."""
     target_date = digest_date or date.today()
-    session = requests.Session()
 
-    resolved = _resolve_issue_for_date(session, target_date, exact_date=exact_date)
-    if resolved is None:
-        return None
+    with requests.Session() as session:
+        resolved = _resolve_issue_for_date(session, target_date, exact_date=exact_date)
+        if resolved is None:
+            return None
 
-    issue_date, issue_url = resolved
-    logger.info("Fetching TLDR Tech issue for %s: %s", issue_date, issue_url)
-    resp = session.get(issue_url, timeout=15, headers={"User-Agent": USER_AGENT})
-    if resp.status_code == 404:
-        logger.info("TLDR Tech issue %s returned 404 (likely weekend/holiday).", issue_url)
-        return None
-    resp.raise_for_status()
+        issue_date, issue_url = resolved
+        logger.info("Fetching TLDR Tech issue for %s: %s", issue_date, issue_url)
+        resp = session.get(issue_url, timeout=15, headers={"User-Agent": USER_AGENT})
+        if resp.status_code == 404:
+            logger.info("TLDR Tech issue %s returned 404 (likely weekend/holiday).", issue_url)
+            return None
+        resp.raise_for_status()
 
     tldr_items = parse_tldr_issue_html(resp.text)[:max_articles]
     if not tldr_items:
@@ -218,8 +214,15 @@ def fetch_tldr_digest(
         return None
 
     logger.info("Parsed %d TLDR Tech items; fetching full linked articles...", len(tldr_items))
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        articles = list(pool.map(_enrich_tldr_item, tldr_items))
+    raw_htmls = fetch_html_batch(
+        [None if should_skip_url(item.url) else item.url for item in tldr_items],
+        timeout=12,
+        max_workers=max_workers,
+    )
+    articles = [
+        _build_tldr_article(item, raw_html)
+        for item, raw_html in zip(tldr_items, raw_htmls)
+    ]
 
     logger.info("Built TLDR Tech digest for %s with %d articles.", issue_date, len(articles))
     return Digest(
